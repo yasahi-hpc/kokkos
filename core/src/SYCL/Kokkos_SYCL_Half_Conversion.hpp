@@ -15,12 +15,15 @@ namespace Kokkos::Experimental {
 inline half_t cast_to_half(half_t val) { return val; }
 
 inline half_t cast_to_half(float val) { return half_t::impl_type(val); }
+// false and true convert to 0 and 1 (exact), as for any floating-point type.
+inline half_t cast_to_half(bool val) {
+  return cast_to_half(static_cast<float>(val));
+}
 inline half_t cast_to_half(double val) { return half_t::impl_type(val); }
 inline half_t cast_to_half(short val) { return half_t::impl_type(val); }
 inline half_t cast_to_half(unsigned short val) {
   return half_t::impl_type(val);
 }
-inline half_t cast_to_half(bool val) { return half_t::impl_type(val); }
 inline half_t cast_to_half(int val) { return half_t::impl_type(val); }
 inline half_t cast_to_half(unsigned int val) { return half_t::impl_type(val); }
 inline half_t cast_to_half(long long val) { return half_t::impl_type(val); }
@@ -34,12 +37,13 @@ template <class T>
 std::enable_if_t<std::is_same_v<T, float>, T> cast_from_half(half_t val) {
   return static_cast<T>(half_t::impl_type(val));
 }
-template <class T>
-std::enable_if_t<std::is_same_v<T, double>, T> cast_from_half(half_t val) {
-  return static_cast<T>(half_t::impl_type(val));
-}
+// The boolean conversion: false for +-0, true otherwise (also for NaN).
 template <class T>
 std::enable_if_t<std::is_same_v<T, bool>, T> cast_from_half(half_t val) {
+  return static_cast<float>(half_t::impl_type(val)) != 0.0f;
+}
+template <class T>
+std::enable_if_t<std::is_same_v<T, double>, T> cast_from_half(half_t val) {
   return static_cast<T>(half_t::impl_type(val));
 }
 template <class T>
@@ -90,8 +94,11 @@ namespace Kokkos::Experimental {
 inline bhalf_t cast_to_bhalf(bhalf_t val) { return val; }
 
 inline bhalf_t cast_to_bhalf(float val) { return bhalf_t::impl_type(val); }
+// false and true convert to 0 and 1 (exact), as for any floating-point type.
+inline bhalf_t cast_to_bhalf(bool val) {
+  return cast_to_bhalf(static_cast<float>(val));
+}
 inline bhalf_t cast_to_bhalf(double val) { return bhalf_t::impl_type(val); }
-inline bhalf_t cast_to_bhalf(bool val) { return bhalf_t::impl_type(val); }
 inline bhalf_t cast_to_bhalf(short val) { return bhalf_t::impl_type(val); }
 inline bhalf_t cast_to_bhalf(unsigned short val) {
   return bhalf_t::impl_type(val);
@@ -113,12 +120,13 @@ template <class T>
 std::enable_if_t<std::is_same_v<T, float>, T> cast_from_bhalf(bhalf_t val) {
   return static_cast<T>(bhalf_t::impl_type(val));
 }
-template <class T>
-std::enable_if_t<std::is_same_v<T, double>, T> cast_from_bhalf(bhalf_t val) {
-  return static_cast<T>(bhalf_t::impl_type(val));
-}
+// The boolean conversion: false for +-0, true otherwise (also for NaN).
 template <class T>
 std::enable_if_t<std::is_same_v<T, bool>, T> cast_from_bhalf(bhalf_t val) {
+  return static_cast<float>(bhalf_t::impl_type(val)) != 0.0f;
+}
+template <class T>
+std::enable_if_t<std::is_same_v<T, double>, T> cast_from_bhalf(bhalf_t val) {
   return static_cast<T>(bhalf_t::impl_type(val));
 }
 template <class T>
