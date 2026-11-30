@@ -39,6 +39,33 @@ paths are worth a run if both ROCm versions are installed.
 
 ## 1. Validate the committed work
 
+### Fourth run: jobs 6117368 (Debug) and 6117370 (Release) (2026-11-30, `8c830164b`)
+
+Identical in Debug and Release: complex 28 on Serial; on HIP the same 2 failures. The
+variants of the diagnostic (`half_t`; `bhalf_t` is `8000` everywhere):
+
+| Form on the device | imaginary part |
+|---|---|
+| the library's half branch verbatim, `H(Kokkos::sinh(complex<float>(x)))` | `8000` (−0) |
+| `Kokkos::sinh(x)`, `Kokkos::sinh(copy)`, `Kokkos::sinh(in(0))` | **`0000`** (+0) |
+| `Kokkos::cosh(x)` (control) | `8000` |
+
+- The optimization level doesn't matter, so this isn't an optimization.
+- Every *call* of `Kokkos::sinh(complex<half_t>)` gives +0, while the code of its half
+  branch, written out, gives −0. So on the device the call does not run that code.
+- The wrong result, (0.822266, +0), is exactly the real `sinh(0.75)` with a +0 imaginary
+  part, as if the call reached a real `sinh` after a conversion, or another function.
+- Neither half math header declares a complex `sinh`, and `cosh`, declared the same way,
+  works. The source doesn't show which function runs.
+
+**Next:** `run_hip_mi250x.sh` now compiles three functions for the device only, at `-O0`,
+with the tests' flags: `Kokkos::sinh(x)`, the verbatim expression, and `Kokkos::cosh(x)`.
+It prints the call graph from the LLVM IR, demangled: caller → callee, for these and for
+every `::sinh`/`::cosh`. The output is in `job.out` under "Device IR of
+sinh(complex<half_t>)"; the files are `sinh_ir.ll` and `sinh_ir_calls.txt`. The extraction
+was checked here with clang 13 IR. Rerun: `sbatch run_hip_mi250x.sh` (the build is
+incremental).
+
 ### Third run: job 6117179 (2026-11-30, `65aa4c095`, Debug)
 
 ROCm is now the module's (`/lus/home/softs/rocm/6.4.3`). The C-library references fix

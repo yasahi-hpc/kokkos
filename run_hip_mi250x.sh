@@ -151,6 +151,40 @@ EOF
   echo "  (expected: NATIVE_HALF=1, NATIVE_BHALF=1, HALF_IS_CONSTEXPR=0, HALF_T_IS_FLOAT=false,"
   echo "   BHALF_T_IS_FLOAT=false; HALF_FULL_TYPE=1 in the device pass, and in the host pass"
   echo "   only for HIP >= 6.4)"
+
+  # The device code of sinh(complex<half_t>) (hip-tests.md: on the device the
+  # library call returns (sinh 0.75, +0) for 0.75 - 0i, while its half branch
+  # written out keeps -0). Compile three functions for the device only, at
+  # -O0, and print whom each calls. SINH_IR=OFF skips it.
+  if [ "${SINH_IR:-ON}" = ON ]; then
+    echo "===== Device IR of sinh(complex<half_t>)"
+    cat > "$LOG_DIR/sinh_ir.cpp" <<'EOF'
+#include <Kokkos_Core.hpp>
+using CH = Kokkos::complex<Kokkos::Experimental::half_t>;
+KOKKOS_FUNCTION CH ir_library(const CH& x) { return Kokkos::sinh(x); }
+KOKKOS_FUNCTION CH ir_expression(const CH& x) {
+  return CH(Kokkos::sinh(Kokkos::complex<float>(x)));
+}
+KOKKOS_FUNCTION CH ir_cosh(const CH& x) { return Kokkos::cosh(x); }
+EOF
+    (cd "$BUILD_DIR" && eval "\"\$CXX\" $FLAGS -O0 --offload-device-only -S -emit-llvm \"\$LOG_DIR/sinh_ir.cpp\" -o \"\$LOG_DIR/sinh_ir.ll\"" \
+      > "$LOG_DIR/sinh_ir.log" 2>&1)
+    FILT=$(command -v llvm-cxxfilt || echo "$ROCM_PATH/llvm/bin/llvm-cxxfilt")
+    if [ -s "$LOG_DIR/sinh_ir.ll" ]; then
+      # Each defined function and the functions it calls (demangled).
+      awk '/^define/ { f = $0; sub(/^[^@]*@/, "", f); sub(/\(.*/, "", f); print "DEFINE " f }
+           /call / && match($0, /@[A-Za-z0-9_.$]+/) { print "  CALL " substr($0, RSTART + 1, RLENGTH - 1) }' \
+        "$LOG_DIR/sinh_ir.ll" | "$FILT" > "$LOG_DIR/sinh_ir_calls.txt"
+      echo "  functions defined: $(grep -c '^DEFINE' "$LOG_DIR/sinh_ir_calls.txt")"
+      # Caller -> callee, for the three entry points and the complex sinh/cosh.
+      awk '/^DEFINE/ { f = substr($0, 8) } /^  CALL/ { print f " -> " substr($0, 8) }' \
+        "$LOG_DIR/sinh_ir_calls.txt" | grep -E 'ir_(library|expression|cosh)|::sinh|::cosh' |
+        grep -v 'llvm\.' | sort -u | cut -c1-260 | head -60
+      echo "  (all: $LOG_DIR/sinh_ir_calls.txt, IR: $LOG_DIR/sinh_ir.ll)"
+    else
+      echo "  device IR not produced:"; grep -m5 -E 'error|warning' "$LOG_DIR/sinh_ir.log"
+    fi
+  fi
 fi
 
 # The executables: complex in <B>_SmokeTest, numeric traits and mathematical
