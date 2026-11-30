@@ -184,6 +184,21 @@ EOF
     else
       echo "  device IR not produced:"; grep -m5 -E 'error|warning' "$LOG_DIR/sinh_ir.log"
     fi
+    # The optimization the tests' device code really gets: the -O options of
+    # the device compilation (cc1) with the tests' flags, no -O added. Then
+    # the IR at that level, sinh_ir_opt.ll (the -O0 IR above is identical for
+    # the call and the expression; job 6117730).
+    (cd "$BUILD_DIR" && eval "\"\$CXX\" $FLAGS --offload-device-only -### -c \"\$LOG_DIR/sinh_ir.cpp\" -o /dev/null" \
+      > "$LOG_DIR/sinh_ir_driver.log" 2>&1)
+    echo "  device cc1 options: $(grep -m1 -- '-cc1' "$LOG_DIR/sinh_ir_driver.log" | grep -o -E ' "-O[0-9sz]*"| "-g[^ ]*"| "-f[a-z-]*math[a-z-]*"| "-ffp-contract=[a-z]*"| "-fno-signed-zeros"' | tr -d '"' | tr '\n' ' ')"
+    echo "  tests' CXX_FLAGS: $(grep '^CXX_FLAGS' "$F" | cut -d= -f2-)"
+    (cd "$BUILD_DIR" && eval "\"\$CXX\" $FLAGS --offload-device-only -S -emit-llvm \"\$LOG_DIR/sinh_ir.cpp\" -o \"\$LOG_DIR/sinh_ir_opt.ll\"" \
+      > "$LOG_DIR/sinh_ir_opt.log" 2>&1)
+    if [ -s "$LOG_DIR/sinh_ir_opt.ll" ]; then
+      echo "  optimized IR: $LOG_DIR/sinh_ir_opt.ll ($(grep -c '^define' "$LOG_DIR/sinh_ir_opt.ll") functions)"
+    else
+      echo "  optimized IR not produced:"; grep -m5 -E 'error|warning' "$LOG_DIR/sinh_ir_opt.log"
+    fi
   fi
 fi
 

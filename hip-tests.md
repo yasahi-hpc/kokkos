@@ -39,6 +39,32 @@ paths are worth a run if both ROCm versions are installed.
 
 ## 1. Validate the committed work
 
+### Fifth run: job 6117730 (2026-11-30, `59060e448`): the device IR at -O0
+
+Test results as before (Serial complex 28; on HIP the two `sinh` failures). The device
+IR of the three probe functions, compiled at `-O0` with the tests' flags:
+- `Kokkos::sinh<half_t>` calls exactly what the half branch says: the
+  `complex<float>(complex<half_t>)` constructor, `Kokkos::sinh<float>`, the
+  `complex<half_t>(complex<float>)` constructor. In turn `Kokkos::sinh<float>` calls
+  `Kokkos::sinh(float)`, `cosh`, `sin`, `cos`, i.e. `__ocml_sinh_f32` and friends.
+- The bodies of `ir_library` (the call, after its trivial wrapper) and `ir_expression`
+  (the verbatim branch) are **identical** instruction for instruction.
+- Device code is not relocatable (`HIP_RELOCATABLE_DEVICE_CODE` defaults to OFF,
+  `-fno-gpu-rdc`), so each test file has its own `sinh<half_t>`; no other definition can
+  be linked in.
+
+So the source and the front end are right; at `-O0` the call and the expression are the
+same code. But the tests' device code is not compiled at `-O0`. Debug adds only `-g`, and
+hipcc optimizes device code when no `-O` is given, which would explain Debug = Release.
+The likely cause is therefore an optimization of the inlined code that loses the sign of
+zero, depending on the inlining context: the call loses it, the written-out expression
+doesn't.
+
+**Next:** the IR step now also prints the device compiler's real options with the tests'
+flags (`-###`: `-O`, `-g`, math and contraction flags) and emits the IR at that level
+(`sinh_ir_opt.ll`), to compare the optimized `ir_library` and `ir_expression`. Rerun:
+`sbatch run_hip_mi250x.sh`.
+
 ### Fourth run: jobs 6117368 (Debug) and 6117370 (Release) (2026-11-30, `8c830164b`)
 
 Identical in Debug and Release: complex 28 on Serial; on HIP the same 2 failures. The
