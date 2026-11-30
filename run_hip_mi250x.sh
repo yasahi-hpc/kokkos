@@ -224,6 +224,60 @@ if [ $rc = 0 ]; then
   done
 fi
 
+# A standalone run of sinh(complex<half_t>(0.75, -0)) on the device (hip-tests.md):
+# inlined, through a noinline function, the packed return of complex<half_t>
+# alone, and cosh. Kokkos headers only (no Kokkos runtime), linked with
+# kokkoscore. SINH_PROBE=OFF skips it.
+if [ $rc = 0 ] && [ "${SINH_PROBE:-ON}" = ON ] && [ -f "$BUILD_DIR/core/src/libkokkoscore.a" ]; then
+  echo "===== Standalone run: sinh(complex<half_t>(0.75, -0)) on the device"
+  cat > "$LOG_DIR/sinh_probe.cpp" <<'EOF'
+#include <Kokkos_Core.hpp>
+#include <cstdio>
+#include <cstdint>
+using H  = Kokkos::Experimental::half_t;
+using CH = Kokkos::complex<H>;
+__device__ __attribute__((noinline)) CH call_sinh(const CH& x) { return Kokkos::sinh(x); }
+__device__ __attribute__((noinline)) CH call_cosh(const CH& x) { return Kokkos::cosh(x); }
+__device__ __attribute__((noinline)) CH make(H re, H im) { return CH(re, im); }
+__global__ void k_inline(const CH* x, CH* y) { *y = Kokkos::sinh(*x); }
+__global__ void k_noinline(const CH* x, CH* y) { *y = call_sinh(*x); }
+__global__ void k_return(const CH* x, CH* y) { *y = make(x->real(), x->imag()); }
+__global__ void k_cosh(const CH* x, CH* y) { *y = call_cosh(*x); }
+int main() {
+  CH h_x(H(0.75f), Kokkos::bit_cast<H>(std::uint16_t(0x8000)));
+  CH *d_x, *d_y;
+  if (hipMalloc(&d_x, sizeof(CH)) != hipSuccess || hipMalloc(&d_y, sizeof(CH)) != hipSuccess) return 2;
+  hipMemcpy(d_x, &h_x, sizeof(CH), hipMemcpyHostToDevice);
+  void (*kernels[4])(const CH*, CH*) = {k_inline, k_noinline, k_return, k_cosh};
+  const char* names[4] = {"sinh inlined", "sinh noinline", "packed return only", "cosh noinline"};
+  const unsigned expect[4] = {0x8000u, 0x8000u, 0x8000u, 0x8000u};
+  int bad = 0;
+  for (int k = 0; k < 4; ++k) {
+    hipLaunchKernelGGL(kernels[k], dim3(1), dim3(1), 0, 0, d_x, d_y);
+    CH h_y;
+    hipMemcpy(&h_y, d_y, sizeof(CH), hipMemcpyDeviceToHost);
+    const unsigned re = Kokkos::bit_cast<std::uint16_t>(h_y.real());
+    const unsigned im = Kokkos::bit_cast<std::uint16_t>(h_y.imag());
+    std::printf("  %-20s real %04x imag %04x%s\n", names[k], re, im, im == expect[k] ? "" : "  <- sign of zero lost");
+    bad += im != expect[k];
+  }
+  return bad;
+}
+EOF
+  (cd "$BUILD_DIR" && eval "\"\$CXX\" $FLAGS \"\$LOG_DIR/sinh_probe.cpp\" -o \"\$LOG_DIR/sinh_probe\" core/src/libkokkoscore.a -ldl" \
+    > "$LOG_DIR/sinh_probe_build.log" 2>&1)
+  if [ -x "$LOG_DIR/sinh_probe" ]; then
+    "$LOG_DIR/sinh_probe"; prc=$?
+    record "standalone sinh(-0) probe" "$([ $prc = 0 ] && echo 'ok (all -0)' || echo "sign lost in $prc of 4 (see job.out)")"
+    # The device assembly of the noinline functions, to see the packed return.
+    (cd "$BUILD_DIR" && eval "\"\$CXX\" $FLAGS --offload-device-only -S \"\$LOG_DIR/sinh_probe.cpp\" -o \"\$LOG_DIR/sinh_probe.s\"" \
+      > /dev/null 2>&1)
+  else
+    record "standalone sinh(-0) probe" "NOT BUILT (see $LOG_DIR/sinh_probe_build.log)"
+    grep -m5 -E 'error' "$LOG_DIR/sinh_probe_build.log"
+  fi
+fi
+
 run_test() {  # run_test <executable suffix> <filter>
   local exe=$BUILD_DIR/core/unit_test/Kokkos_CoreUnitTest_$1 name="run $1 $2"
   if [ ! -x "$exe" ]; then

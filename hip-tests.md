@@ -39,6 +39,29 @@ paths are worth a run if both ROCm versions are installed.
 
 ## 1. Validate the committed work
 
+### Seventh run: jobs 6118389 (-O3) and 6118390 (-O0) (2026-11-30, `a619615c8`)
+
+- **Device code at `-O0` (6118390, `CXX_FLAGS=-O0`): everything passes.** Complex 28 on
+  Serial and HIP; every `sinh` variant keeps −0. So the sign loss comes from optimizing
+  the device code (the tests' default `-O3`, 6118389: the same two failures as before).
+- **The optimized IR of the probe kernels (6118389):** the library call and the verbatim
+  expression inline to the same computation. Only the store differs: the library kernel
+  packs the two halves into one `i32` (imaginary part in bits 16-31). Both compute −0 here;
+  the inlined OCML `sin` takes the sign from the input's bits. So the probe file does not
+  reproduce the test.
+- **Hypothesis:** in the test files `Kokkos::sinh<half_t>` is called in many places and is
+  not inlined. A non-inlined function returns `complex<half_t>` packed in an `i32`, and the
+  sign of a negative-zero imaginary part is then bit 31. Negative real parts (bit 15)
+  survive in the tests. A code-generation problem with that bit would hit exactly this case.
+
+**Next:** a standalone run in `run_hip_mi250x.sh` (`sinh_probe.cpp`). Kokkos headers with
+`hipMalloc` and `hipLaunchKernelGGL`, no Kokkos runtime, linked with `libkokkoscore.a`.
+Four kernels on (0.75, −0): `Kokkos::sinh` inlined; the same through a `noinline` device
+function; a `noinline` function that only returns `complex<half_t>(re, im)` (the packed
+return alone); `cosh` through a `noinline` function. It prints the result bits and saves
+the device assembly (`sinh_probe.s`). Rerun: `sbatch run_hip_mi250x.sh`. If the
+`noinline` or packed-return case loses the sign, that is a minimal reproducer for AMD.
+
 ### Sixth run: job 6117902 (2026-11-30, `22819be8f`)
 
 Test results as before. The device compiler's options with the tests' flags (`-###`):
