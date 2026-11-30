@@ -2766,7 +2766,7 @@ void test_complex_half_sinh_signed_zero() {
   using CH = Kokkos::complex<H>;
   using CF = Kokkos::complex<float>;
   Kokkos::View<CH[1], TEST_EXECSPACE> in("in");
-  Kokkos::View<std::uint32_t[8], TEST_EXECSPACE> out("out");
+  Kokkos::View<std::uint32_t[12], TEST_EXECSPACE> out("out");
   auto h_in = Kokkos::create_mirror_view(in);
   h_in(0)   = CH(H(0.75f), Kokkos::bit_cast<H>(std::uint16_t(0x8000)));
   Kokkos::deep_copy(in, h_in);
@@ -2788,19 +2788,37 @@ void test_complex_half_sinh_signed_zero() {
         out(5) = Kokkos::bit_cast<std::uint16_t>(back.imag());
         out(6) = Kokkos::bit_cast<std::uint16_t>(sh.imag());
         out(7) = Kokkos::bit_cast<std::uint32_t>(xf.imag());
+        // Variants of the library call, to tell which form loses the sign:
+        // the library's half branch verbatim (temporaries), the call on a
+        // copy and on the View element, and cosh (also -0) as a control.
+        const CH v_expr = CH(Kokkos::sinh(Kokkos::complex<float>(x)));
+        const CH copy   = x;
+        const CH v_copy = Kokkos::sinh(copy);
+        const CH v_view = Kokkos::sinh(in(0));
+        const CH v_cosh = Kokkos::cosh(x);
+        out(8)          = Kokkos::bit_cast<std::uint16_t>(v_expr.imag());
+        out(9)          = Kokkos::bit_cast<std::uint16_t>(v_copy.imag());
+        out(10)         = Kokkos::bit_cast<std::uint16_t>(v_view.imag());
+        out(11)         = Kokkos::bit_cast<std::uint16_t>(v_cosh.imag());
         Kokkos::printf(
             "sinh signed zero (bf16 %d): x.imag %04x, float(x.imag) %08x, "
             "xf.imag %08x, sin %08x, cosh*sin %08x, sinh(complex<float>).imag "
-            "%08x, back to half %04x, sinh(complex<half>).imag %04x\n",
+            "%08x, back to half %04x, sinh(complex<half>).imag %04x; "
+            "variants: expression %04x, copy %04x, view %04x, cosh %04x\n",
             int(Kokkos::Experimental::Impl::is_bfloat16<H>::value),
             unsigned(out(0)), unsigned(out(1)), unsigned(out(7)),
             unsigned(out(2)), unsigned(out(3)), unsigned(out(4)),
-            unsigned(out(5)), unsigned(out(6)));
+            unsigned(out(5)), unsigned(out(6)), unsigned(out(8)),
+            unsigned(out(9)), unsigned(out(10)), unsigned(out(11)));
       });
   auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), out);
   EXPECT_EQ(h(4), 0x80000000u) << "sinh(complex<float>(0.75, -0)).imag";
   EXPECT_EQ(h(5), 0x8000u) << "complex<H>(complex<float>) of -0";
   EXPECT_EQ(h(6), 0x8000u) << "sinh(complex<H>(0.75, -0)).imag";
+  EXPECT_EQ(h(8), 0x8000u) << "H(sinh(complex<float>(x))).imag, one expression";
+  EXPECT_EQ(h(9), 0x8000u) << "sinh of a copy";
+  EXPECT_EQ(h(10), 0x8000u) << "sinh of the View element";
+  EXPECT_EQ(h(11), 0x8000u) << "cosh(complex<H>(0.75, -0)).imag";
 }
 
 TEST(TEST_CATEGORY, complex_half_sinh_signed_zero) {
