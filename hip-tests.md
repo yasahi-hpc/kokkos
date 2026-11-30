@@ -39,6 +39,37 @@ paths are worth a run if both ROCm versions are installed.
 
 ## 1. Validate the committed work
 
+### Third run: job 6117179 (2026-11-30, `65aa4c095`, Debug)
+
+ROCm is now the module's (`/lus/home/softs/rocm/6.4.3`). The C-library references fix
+the rest: complex **28 pass on Serial**. Numeric traits, half and math are as before.
+
+On HIP 26 pass, 2 fail: `complex_half_compute_in_float` (the same 8 cases) and the new
+`complex_half_sinh_signed_zero`. The device's steps:
+
+| Step | `half_t` | `bhalf_t` |
+|---|---|---|
+| `x.imag` | `8000` | `8000` |
+| `float(x.imag)`, `xf.imag` | `80000000` | `80000000` |
+| `sin`, `cosh·sin` | `80000000` | `80000000` |
+| `sinh(complex<float>(x)).imag` | `80000000` | `80000000` |
+| back to half | `8000` | `8000` |
+| **`Kokkos::sinh(complex<H>(x)).imag`** | **`0000`** | `8000` |
+
+So every step of the library's half branch (convert, float `sinh`, convert back) keeps
+the `−0` when written out, but the library call itself returns `+0`, for `half_t` only
+and on the device only. `cosh(0.75 − 0i)` has the same structure and also gives `−0`,
+and it passes. This is a Debug build. That points to device code generation that depends
+on the form or context of the call, not to the source. A compiler (AMDGPU) problem is
+likely, but not yet shown.
+
+**Next diagnostic** (in `complex_half_sinh_signed_zero`): variants of the call. The
+library's expression verbatim, `H(sinh(complex<float>(x)))` with temporaries; the call on a
+copy; the call on the View element; `cosh` as a control. Then Debug and Release:
+`sbatch run_hip_mi250x.sh` and `sbatch --export=ALL,BUILD_TYPE=Release run_hip_mi250x.sh`.
+If only some forms or only one optimization level fail, reduce it to a standalone HIP
+reproducer for AMD; the Kokkos side then needs at most a workaround.
+
 ### Second run: jobs 6116790 and 6116791 (2026-11-30, `46fc6afad`; 6116791 with `-ffp-contract=off`)
 
 The same results in both:
