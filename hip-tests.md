@@ -39,6 +39,35 @@ paths are worth a run if both ROCm versions are installed.
 
 ## 1. Validate the committed work
 
+### Tenth run: job 6121523 (2026-11-30, `d3ce0127e`): the minimal reproducer confirms it
+
+`fma_mix_repro.hip`, no Kokkos: `static_cast<_Float16>(x[0] * x[1])` with
+`x = {1, −0}` from memory, `hipcc -O3 --offload-arch=gfx90a`:
+
+| ROCm | packed with a second half | alone | device code |
+|---|---|---|---|
+| 6.4.3 (the `amd` module) | `00003a00` (expected `80003a00`) | `0000` (expected `8000`) | `v_fma_mixlo_f16 v2, s4, v2, 0` |
+| 7.1.1 (`/opt/rocm`) | `00003a00` | `0000` | the same |
+
+So **every** `half(a * b)` whose product is −0 comes out as +0 in optimized device code
+on gfx90a with both ROCm versions, whenever the back end folds the multiplication and the
+conversion into `v_fma_mixlo_f16 a, b, 0`. The +0 addend is wrong; −0 would be exact. It
+is not tied to Kokkos, to complex numbers, or to the store layout. In Kokkos it shows
+wherever a float product is converted to `half_t` on the device. That is the case in the
+float path of the half complex functions (CH3), where `cosh(r) * sin(i)` turns into the
+imaginary part of `sinh`. Only the sign of a zero result is affected; every non-zero
+product is exact as before.
+
+**Decisions open:**
+1. Report it to AMD (ROCm/llvm-project, AMDGPU back end): the reproducer, the two
+   ROCm versions, gfx90a, and the instruction.
+2. Kokkos: either document it as a known compiler issue (`complex_half_sinh_signed_zero`
+   and `complex_half_compute_in_float` fail on HIP with these ROCm versions), or work
+   around it in HIP's `cast_to_half(float)` on the device. For example, an empty inline
+   `asm` that keeps the float in a register (an optimization barrier), so the conversion
+   cannot be folded into the multiplication. The cost would be at most one lost fusion
+   per conversion.
+
 ### Ninth run: job 6121287 (2026-11-30, `7ca355aee`): the cause, an AMDGPU code-generation bug
 
 The standalone probe (Kokkos headers, no Kokkos runtime) reproduces the failure outside
