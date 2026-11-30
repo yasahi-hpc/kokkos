@@ -199,7 +199,7 @@ for i in "${!STEP_NAMES[@]}"; do
   printf '  %-58s %s\n' "${STEP_NAMES[$i]}" "${STEP_RESULTS[$i]}"
   case "${STEP_RESULTS[$i]}" in ok*|*tests*) ;; *) status=1 ;; esac
 done
-echo "expected: complex/atomic 27 (Serial and SYCL); numeric_traits 14 + 1 skipped;"
+echo "expected: complex/atomic 28 (Serial and SYCL); numeric_traits 14 + 1 skipped;"
 echo "          half 16: 14 + 2 skipped (the std-only *_io_vs_std)"
 echo "logs: $LOG_DIR (job output: $LOG_DIR/job.out)"
 exit $status

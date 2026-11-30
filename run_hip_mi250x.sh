@@ -54,7 +54,18 @@ module load cmake/3.27.9
 set -u
 CXX=$(command -v hipcc) || die "hipcc not found"
 [ -f "$KOKKOS_SRC/core/src/Kokkos_Complex.hpp" ] || die "KOKKOS_SRC=$KOKKOS_SRC is not a Kokkos source tree"
-ROCM=${ROCM_PATH:-/opt/rocm}
+# ROCm: the one of the amd module (its hipcc), not /opt/rocm, which moved to
+# 7.1.1 while amd/6.4.3 stayed (as in the distributed-FFT mi250x_common.sh).
+# ROCM_PATH, if set before, wins. Exported, so CMake and hipcc agree.
+if [ -z "${ROCM_PATH:-}" ]; then
+  ROCM_PATH=$(hipconfig --rocmpath 2>/dev/null)
+fi
+if [ -z "${ROCM_PATH:-}" ]; then
+  ROCM_PATH=$(dirname "$(dirname "$(readlink -f "$CXX")")")
+fi
+[ -d "$ROCM_PATH" ] || die "ROCm not found (ROCM_PATH=$ROCM_PATH)"
+export ROCM_PATH
+ROCM=$ROCM_PATH
 
 # Each result also goes to steps.txt at once, so a job that is killed keeps them.
 declare -a STEP_NAMES STEP_RESULTS
@@ -199,7 +210,7 @@ for i in "${!STEP_NAMES[@]}"; do
   printf '  %-58s %s\n' "${STEP_NAMES[$i]}" "${STEP_RESULTS[$i]}"
   case "${STEP_RESULTS[$i]}" in ok*|*tests*) ;; *) status=1 ;; esac
 done
-echo "expected: complex/atomic 27 (Serial and HIP); numeric_traits 14 + 1 skipped;"
+echo "expected: complex/atomic 28 (Serial and HIP); numeric_traits 14 + 1 skipped;"
 echo "          half 16: 12 + 4 skipped (the std-only *_io_vs_std; *_constexpr_path_*,"
 echo "          not constexpr on HIP); mathematical_functions: all pass"
 echo "logs: $LOG_DIR (job output: $LOG_DIR/job.out)"

@@ -39,6 +39,41 @@ paths are worth a run if both ROCm versions are installed.
 
 ## 1. Validate the committed work
 
+### Second run: jobs 6116790 and 6116791 (2026-11-30, `46fc6afad`; 6116791 with `-ffp-contract=off`)
+
+The same results in both:
+
+| Filter | Serial | HIP |
+|---|---|---|
+| `*complex*:*atomic*` | 26 pass, **1 fail**: `inverse_special_values` | 25 pass, **2 fail**: `inverse_special_values`, `half_compute_in_float` |
+| others | as in the first run | as in the first run |
+
+- **4 of the 5 reference failures are fixed** by the C-library references.
+- **`inverse_special_values`: the branch-cut references were still `std::`**
+  (`cut_ref`: `std::asin`, `acos`, `atanh`, `acosh`, `asinh`, missed by the first fix).
+  Kokkos is right again: e.g. `asinh(-1e8 + 0.5i)` = (−19.11, 5e-9), where the fallback
+  gives (−inf, 0). The test's own checks of the cut sides passed. They now use
+  `complex_ref::` too. (The other `std::` calls in `TestComplex.hpp` are Kokkos's
+  original tolerance test, which passes.)
+- **`half_compute_in_float`: a lost sign of zero, not contraction.** All 8 device
+  mismatches are `sinh(0.75 − 0i)` for `half_t` (`3a94`): the imaginary part is `+0` on the
+  device, `−0` (correct, cosh(0.75)·sin(−0)) through `complex<float>`. The same happens with
+  `-ffp-contract=off`, so FMA contraction is ruled out. Both sides use the same conversions
+  and the same float `Kokkos::sinh`, so the code doesn't explain it.
+  - New test `complex_half_sinh_signed_zero` (`TestComplex.hpp`, in the `*complex*`
+    filter). It prints every step from the device with its bits: the half `-0`, its
+    conversion to float, `sin`, `cosh·sin`, `sinh(complex<float>)`, the conversion back,
+    and `sinh(complex<half_t>)`. Then it checks the last three for `-0`, for `half_t` and
+    `bhalf_t`. On the shim (std backend) every step is `-0`.
+  - (The device `printf` garbled `%s`; the type is now printed as a number.)
+- **Script:** ROCm is now the `amd` module's, as in `mi250x_common.sh`. The first runs
+  printed `/opt/rocm` (7.1.1), while hipcc and its headers are 6.4.3. `ROCM_PATH` is
+  exported, so CMake and hipcc agree. Expected complex count: 28 (the new test).
+
+**Next:** `sbatch run_hip_mi250x.sh`. Expected: complex 28 on Serial. On HIP, 28, or
+`complex_half_sinh_signed_zero` and `half_compute_in_float` failing, with the step where
+the `-0` becomes `+0` printed in the `HIP_SmokeTest` log (`grep 'sinh signed zero'`).
+
 ### First run: job 6092394 (2026-11-27, `8fbc32e14`, Debug, ROCm 6.4.3 hipcc, MI250X)
 
 The configure succeeds and every executable builds; the only warnings are 4 occupancy
