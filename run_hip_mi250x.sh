@@ -264,7 +264,7 @@ int main() {
   return bad;
 }
 EOF
-  (cd "$BUILD_DIR" && eval "\"\$CXX\" $FLAGS \"\$LOG_DIR/sinh_probe.cpp\" -o \"\$LOG_DIR/sinh_probe\" core/src/libkokkoscore.a -ldl" \
+  (cd "$BUILD_DIR" && eval "\"\$CXX\" $FLAGS \"\$LOG_DIR/sinh_probe.cpp\" -o \"\$LOG_DIR/sinh_probe\" -x none core/src/libkokkoscore.a -ldl" \
     > "$LOG_DIR/sinh_probe_build.log" 2>&1)
   if [ -x "$LOG_DIR/sinh_probe" ]; then
     "$LOG_DIR/sinh_probe"; prc=$?
@@ -275,6 +275,30 @@ EOF
   else
     record "standalone sinh(-0) probe" "NOT BUILT (see $LOG_DIR/sinh_probe_build.log)"
     grep -m5 -E 'error' "$LOG_DIR/sinh_probe_build.log"
+  fi
+  # The optimized device IR of the real test file (TestHIP_Complex.cpp, with
+  # HIP_SmokeTest's flags): is Kokkos::sinh<half_t> a function of its own
+  # there, and how does it return? Its definition goes to sinh_tu_func.ll.
+  echo "===== Device IR of TestHIP_Complex.cpp: Kokkos::sinh<half_t>"
+  TU=$(find "$BUILD_DIR/core/unit_test" "$KOKKOS_SRC/core/unit_test" -name TestHIP_Complex.cpp 2>/dev/null | head -1)
+  FS=$BUILD_DIR/core/unit_test/CMakeFiles/Kokkos_CoreUnitTest_HIP_SmokeTest.dir/flags.make
+  if [ -n "$TU" ] && [ -f "$FS" ]; then
+    FLAGS_S="$(grep '^CXX_DEFINES' "$FS" | cut -d= -f2-) $(grep '^CXX_INCLUDES' "$FS" | cut -d= -f2-) $(grep '^CXX_FLAGS' "$FS" | cut -d= -f2-)"
+    (cd "$BUILD_DIR" && eval "\"\$CXX\" $FLAGS_S --offload-device-only -S -emit-llvm \"\$TU\" -o \"\$LOG_DIR/sinh_tu.ll\"" \
+      > "$LOG_DIR/sinh_tu.log" 2>&1)
+    if [ -s "$LOG_DIR/sinh_tu.ll" ]; then
+      SINH_H='_ZN6Kokkos4sinhINS_12Experimental4Impl22floating_point_wrapperI6__halfEEEENS_7complexIT_EERKS8_'
+      echo "  file: $TU"
+      echo "  definitions of sinh<half_t>: $(grep -c "^define.*@$SINH_H(" "$LOG_DIR/sinh_tu.ll"), calls to it: $(grep -c "call .*@$SINH_H(" "$LOG_DIR/sinh_tu.ll")"
+      awk -v f="@$SINH_H(" 'index($0, "define") == 1 && index($0, f) { on = 1 } on { print } on && /^}/ { exit }' \
+        "$LOG_DIR/sinh_tu.ll" > "$LOG_DIR/sinh_tu_func.ll"
+      echo "  its definition: $(grep -m1 '^define' "$LOG_DIR/sinh_tu_func.ll" | cut -c1-160)"
+      echo "  ($(wc -l < "$LOG_DIR/sinh_tu_func.ll") lines in $LOG_DIR/sinh_tu_func.ll; the whole IR in sinh_tu.ll)"
+    else
+      echo "  not produced:"; grep -m5 -E 'error' "$LOG_DIR/sinh_tu.log"
+    fi
+  else
+    echo "  TestHIP_Complex.cpp or HIP_SmokeTest flags not found"
   fi
 fi
 

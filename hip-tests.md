@@ -39,6 +39,15 @@ paths are worth a run if both ROCm versions are installed.
 
 ## 1. Validate the committed work
 
+### Eighth run: job 6120850 (2026-11-30, `05ec530e1`)
+
+Test results as before. The standalone probe did not build: the tests' flags end with
+`-x hip`, which applies to every later input, so `libkokkoscore.a` was compiled as a HIP
+source. Fixed with `-x none` before the library. The job now also emits the optimized
+device IR of the real test file, `TestHIP_Complex.cpp`, with `HIP_SmokeTest`'s flags. It
+reports whether `Kokkos::sinh<half_t>` is a function of its own there (definitions,
+calls) and saves its definition to `sinh_tu_func.ll`. Rerun: `sbatch run_hip_mi250x.sh`.
+
 ### Seventh run: jobs 6118389 (-O3) and 6118390 (-O0) (2026-11-30, `a619615c8`)
 
 - **Device code at `-O0` (6118390, `CXX_FLAGS=-O0`): everything passes.** Complex 28 on
