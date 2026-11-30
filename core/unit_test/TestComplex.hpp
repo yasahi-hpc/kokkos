@@ -1326,6 +1326,78 @@ TEST(TEST_CATEGORY, complex_arg_proj) {
 // same class (NaN, infinite, zero, finite) and sign for every part, and
 // finite parts within a few eps.  Also polar with an infinite magnitude, and
 // sqrt on both sides of its branch cut.
+// The finite reference values of the complex function tests below. clang's
+// CUDA/HIP wrapper of <complex> (cuda_wrappers/complex, so that std::complex
+// works in device code) defines _GLIBCXX_USE_C99_COMPLEX and
+// _GLIBCXX_USE_C99_COMPLEX_TR1 to 0. libstdc++'s std::exp, std::sqrt, ...
+// then use generic formulas instead of the C library's C99 functions: they
+// lose the sign of zero (sqrt(-1 - 0i) = +i) and accuracy (tan(1 + 2.5i) off
+// by 60 ulps in float; atanh(-9.8e7 - 6.7e7i) by 1e-11 relative in long
+// double). Seen with hipcc 6.4 on the host (MI250X, job 6092394), where
+// Kokkos's results were the correct ones. So with that wrapper the references
+// call the C library directly, as libstdc++ does otherwise.
+namespace complex_ref {
+#if defined(__clang__) && defined(__GLIBCXX__) && \
+    (defined(__HIP__) || defined(__CUDA__))
+#define KOKKOS_TEST_COMPLEX_TO_C99(T)           \
+  inline T _Complex to_c99(std::complex<T> z) { \
+    T _Complex c;                               \
+    __real__ c = z.real();                      \
+    __imag__ c = z.imag();                      \
+    return c;                                   \
+  }
+KOKKOS_TEST_COMPLEX_TO_C99(float)
+KOKKOS_TEST_COMPLEX_TO_C99(double)
+KOKKOS_TEST_COMPLEX_TO_C99(long double)
+#undef KOKKOS_TEST_COMPLEX_TO_C99
+#define KOKKOS_TEST_COMPLEX_REF(F)                                  \
+  inline std::complex<float> F(std::complex<float> z) {             \
+    const float _Complex r = __builtin_c##F##f(to_c99(z));          \
+    return {__real__ r, __imag__ r};                                \
+  }                                                                 \
+  inline std::complex<double> F(std::complex<double> z) {           \
+    const double _Complex r = __builtin_c##F(to_c99(z));            \
+    return {__real__ r, __imag__ r};                                \
+  }                                                                 \
+  inline std::complex<long double> F(std::complex<long double> z) { \
+    const long double _Complex r = __builtin_c##F##l(to_c99(z));    \
+    return {__real__ r, __imag__ r};                                \
+  }
+KOKKOS_TEST_COMPLEX_REF(exp)
+KOKKOS_TEST_COMPLEX_REF(sqrt)
+KOKKOS_TEST_COMPLEX_REF(log)
+KOKKOS_TEST_COMPLEX_REF(sinh)
+KOKKOS_TEST_COMPLEX_REF(cosh)
+KOKKOS_TEST_COMPLEX_REF(tanh)
+KOKKOS_TEST_COMPLEX_REF(sin)
+KOKKOS_TEST_COMPLEX_REF(cos)
+KOKKOS_TEST_COMPLEX_REF(tan)
+KOKKOS_TEST_COMPLEX_REF(asinh)
+KOKKOS_TEST_COMPLEX_REF(acosh)
+KOKKOS_TEST_COMPLEX_REF(atanh)
+KOKKOS_TEST_COMPLEX_REF(asin)
+KOKKOS_TEST_COMPLEX_REF(acos)
+KOKKOS_TEST_COMPLEX_REF(atan)
+#undef KOKKOS_TEST_COMPLEX_REF
+#else
+using std::acos;
+using std::acosh;
+using std::asin;
+using std::asinh;
+using std::atan;
+using std::atanh;
+using std::cos;
+using std::cosh;
+using std::exp;
+using std::log;
+using std::sin;
+using std::sinh;
+using std::sqrt;
+using std::tan;
+using std::tanh;
+#endif
+}  // namespace complex_ref
+
 // The reference of the special-value tests below: for every input of their
 // 9 x 9 grid (0, -0, 1, -1, 0.5, 2.5, inf, -inf, NaN for each part; input
 // a * 9 + b is (v[a], v[b])) and each function, the kind and sign of the real
@@ -1466,8 +1538,8 @@ struct TestComplexElementarySpecialValues {
     const char *names[3] = {"exp", "sqrt", "log"};
     for (int i = 0; i < N; ++i) {
       const std::complex<RealType> z(h_in(i).real(), h_in(i).imag());
-      const std::complex<RealType> e[3] = {std::exp(z), std::sqrt(z),
-                                           std::log(z)};
+      const std::complex<RealType> e[3] = {
+          complex_ref::exp(z), complex_ref::sqrt(z), complex_ref::log(z)};
       for (int f = 0; f < 3; ++f) {
         const char *ref = complex_special_ref[f] + 2 * i;
         EXPECT_TRUE(complex_special_check(h_out(i, f).real(), e[f].real(),
@@ -1580,9 +1652,9 @@ struct TestComplexHyperbolicSpecialValues {
     const char *names[6] = {"sinh", "cosh", "tanh", "sin", "cos", "tan"};
     for (int k = 0; k < N; ++k) {
       const std::complex<RealType> z(h_in(k).real(), h_in(k).imag());
-      const std::complex<RealType> e[6] = {std::sinh(z), std::cosh(z),
-                                           std::tanh(z), std::sin(z),
-                                           std::cos(z),  std::tan(z)};
+      const std::complex<RealType> e[6] = {
+          complex_ref::sinh(z), complex_ref::cosh(z), complex_ref::tanh(z),
+          complex_ref::sin(z),  complex_ref::cos(z),  complex_ref::tan(z)};
       for (int f = 0; f < 6; ++f) {
         const bool with_sign = f < 3;
         const char *ref      = complex_special_ref[3 + f] + 2 * k;
@@ -1646,13 +1718,13 @@ struct TestComplexTanhLarge {
     EXPECT_TRUE(h(1).imag() == 0 && std::signbit(h(1).imag()));
     EXPECT_EQ(h(2), C(0, 1));
     const std::complex<RealType> e =
-        std::tanh(std::complex<RealType>(small, 1));
+        complex_ref::tanh(std::complex<RealType>(small, 1));
     const RealType tol = 8 * Kokkos::Experimental::epsilon_v<RealType>;
     EXPECT_NEAR(h(3).real(), e.real(), tol);
     EXPECT_NEAR(h(3).imag(), e.imag(), tol * std::abs(e.imag()));
     EXPECT_EQ(h(4), C(1, 0));
     const std::complex<RealType> p =
-        std::tanh(std::complex<RealType>(pole_x, pole_y));
+        complex_ref::tanh(std::complex<RealType>(pole_x, pole_y));
     EXPECT_NEAR(h(5).real(), p.real(), tol * std::abs(p.real()));
     EXPECT_NEAR(h(5).imag(), p.imag(), tol * std::abs(p.imag()));
   }
@@ -1750,9 +1822,9 @@ struct TestComplexInverseSpecialValues {
     const char *names[6] = {"asinh", "acosh", "atanh", "asin", "acos", "atan"};
     for (int k = 0; k < N; ++k) {
       const std::complex<RealType> z(h_in(k).real(), h_in(k).imag());
-      const std::complex<RealType> e[6] = {std::asinh(z), std::acosh(z),
-                                           std::atanh(z), std::asin(z),
-                                           std::acos(z),  std::atan(z)};
+      const std::complex<RealType> e[6] = {
+          complex_ref::asinh(z), complex_ref::acosh(z), complex_ref::atanh(z),
+          complex_ref::asin(z),  complex_ref::acos(z),  complex_ref::atan(z)};
       for (int f = 0; f < 6; ++f) {
         const bool with_sign = f != 3 && f != 5;
         const char *ref      = complex_special_ref[9 + f] + 2 * k;
@@ -1869,8 +1941,9 @@ struct TestComplexInverseAccuracy {
     const char *names[6] = {"asinh", "acosh", "atanh", "asin", "acos", "atan"};
     for (int k = 0; k < N; ++k) {
       const L z(h_in(k).real(), h_in(k).imag());
-      const L e[6] = {std::asinh(z), std::acosh(z), std::atanh(z),
-                      std::asin(z),  std::acos(z),  std::atan(z)};
+      const L e[6] = {complex_ref::asinh(z), complex_ref::acosh(z),
+                      complex_ref::atanh(z), complex_ref::asin(z),
+                      complex_ref::acos(z),  complex_ref::atan(z)};
       for (int f = 0; f < 6; ++f) {
         EXPECT_TRUE(rel_ok(h_out(k, f).real(), e[f].real()) &&
                     rel_ok(h_out(k, f).imag(), e[f].imag()))
@@ -2634,8 +2707,25 @@ void test_complex_half_compute_in_float() {
         for (int k = 0; k < nops; ++k) {
           const CH r = half_compute_op<H>(k, in(i, 0), in(i, 1));
           const CH e = half_compute_op_via_float<H>(k, in(i, 0), in(i, 1));
-          if (!half_same(r.real(), e.real()) || !half_same(r.imag(), e.imag()))
+          if (!half_same(r.real(), e.real()) ||
+              !half_same(r.imag(), e.imag())) {
             Kokkos::atomic_inc(&errors(0));
+            // Which operation, inputs and results (to tell a contraction or
+            // conversion difference from a wrong result).
+            Kokkos::printf(
+                "device %s: op %d on (%g,%g), (%g,%g): (%g,%g) [%04x,%04x] "
+                "vs (%g,%g) [%04x,%04x]\n",
+                Kokkos::Experimental::Impl::is_bfloat16<H>::value ? "bhalf"
+                                                                  : "half",
+                k, double(in(i, 0).real()), double(in(i, 0).imag()),
+                double(in(i, 1).real()), double(in(i, 1).imag()),
+                double(r.real()), double(r.imag()),
+                unsigned(Kokkos::bit_cast<std::uint16_t>(r.real())),
+                unsigned(Kokkos::bit_cast<std::uint16_t>(r.imag())),
+                double(e.real()), double(e.imag()),
+                unsigned(Kokkos::bit_cast<std::uint16_t>(e.real())),
+                unsigned(Kokkos::bit_cast<std::uint16_t>(e.imag())));
+          }
         }
       });
   auto h_errors =

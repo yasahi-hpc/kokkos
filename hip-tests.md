@@ -39,6 +39,59 @@ paths are worth a run if both ROCm versions are installed.
 
 ## 1. Validate the committed work
 
+### First run: job 6092394 (2026-11-27, `8fbc32e14`, Debug, ROCm 6.4.3 hipcc, MI250X)
+
+The configure succeeds and every executable builds; the only warnings are 4 occupancy
+notes (`-Wpass-failed`) in `HIP`. The half macros are as expected in both passes. With
+HIP 6.4, `HALF_FULL_TYPE=1` on the host too.
+
+| Filter | Serial | HIP |
+|---|---|---|
+| `*complex*:*atomic*` | **5 fail** (22 pass) | **6 fail** (21 pass) |
+| `*numeric_traits*` | 14 pass, 1 skip | 14 pass, 1 skip |
+| `*half*` (`Default`) | — | 12 pass, 4 skip (as expected) |
+| `*mathematical_functions*` | 27 pass | 26 pass, 1 skip |
+
+**The complex failures are wrong references, not wrong Kokkos results.** The failing
+tests are `exp_sqrt_log_special_values`, `hyperbolic_special_values`,
+`inverse_special_values`, `inverse_accuracy` and `tanh_large_argument`. They compare with
+`std::complex`, which with hipcc is not glibc:
+- clang's CUDA/HIP wrapper of `<complex>` (`cuda_wrappers/complex`) defines
+  `_GLIBCXX_USE_C99_COMPLEX` and `_GLIBCXX_USE_C99_COMPLEX_TR1` to 0 before including
+  libstdc++'s `<complex>`. That way `std::complex` compiles for the device, but libstdc++
+  then uses its generic formulas instead of the C library's `cexp`, `csqrt`, `ctan`,
+  `catanh`, ...
+- Those formulas lose the sign of zero: `sqrt(-1 - 0i)` gives `+i`, glibc gives `-i`. They
+  are also inaccurate: `tan(1 + 2.5i)` in float is 60 ulps off, `tanh(8 + i)` loses 20%
+  of its imaginary part, and `atanh` in long double is off by up to 2.5e-6 relative.
+- Kokkos's results are correct in every checked case. All 94 special-value mismatches
+  match glibc's fixed table in kind and sign; only the comparison of finite parts with
+  `std`'s values failed. The exact values (rational arithmetic, Python) agree with
+  Kokkos: tan(1 + 2.5i) = 0.012322138, tanh(8 + i) imaginary 2.0466e-7, the `atanh`
+  cases exactly.
+- Reproduced on the A100 machine with clang (icpx 2024.0) by mimicking the wrapper: the
+  same wrong `std` values, digit for digit (`claude_builds/complex/c99/p.cpp`).
+
+**Fix (tests):** `TestComplex.hpp` takes the references from `complex_ref::`. With
+clang's CUDA/HIP wrapper and libstdc++ these call the C99 functions directly
+(`__builtin_cexp`, `__builtin_csqrtf`, `__builtin_catanhl`, ...); elsewhere they are
+`std::` as before. Checked with clang (wrapper mimicked, `-D__HIP__`): the correct values
+where `std` fails, both branches compile without warnings. The GCC host and shim builds
+pass as before (25), and nvcc compiles with 0 `warning #`.
+
+**`complex_half_compute_in_float` (HIP device only, 8 mismatches).** On the device, half
+complex operations differ in 8 cases from the same operations done explicitly in
+`complex<float>` and rounded; the host agrees. Both sides call the same float functions, so
+the likely cause is different contraction into FMA in the two inlined contexts (HIP clang
+contracts on the device by default, `-ffp-contract=fast`). The device loop now prints each
+mismatch: type, operation, inputs, both results and their bits.
+
+**Next:** rerun `sbatch run_hip_mi250x.sh` (the build is incremental). Expected: complex 27
+on Serial; on HIP 27, or only `complex_half_compute_in_float` with its printed cases. To
+test the contraction hypothesis, also run a build without contraction:
+`sbatch --export=ALL,CXX_FLAGS=-ffp-contract=off,BUILD_DIR=$PWD/build_hip_gfx90a_nocontract run_hip_mi250x.sh`.
+
+
 Configure `-DKokkos_ENABLE_HIP=ON -DKokkos_ENABLE_SERIAL=ON -DKokkos_ARCH_<GPU>=ON
 -DKokkos_ENABLE_TESTS=ON` with `hipcc` or `amdclang++`, Debug first. Then print the half
 macros as the tests see them: `KOKKOS_HAS_NATIVE_HALF_TYPE`, `..._BHALF_...`,
