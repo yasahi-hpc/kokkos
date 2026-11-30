@@ -161,11 +161,13 @@ EOF
     cat > "$LOG_DIR/sinh_ir.cpp" <<'EOF'
 #include <Kokkos_Core.hpp>
 using CH = Kokkos::complex<Kokkos::Experimental::half_t>;
-KOKKOS_FUNCTION CH ir_library(const CH& x) { return Kokkos::sinh(x); }
-KOKKOS_FUNCTION CH ir_expression(const CH& x) {
-  return CH(Kokkos::sinh(Kokkos::complex<float>(x)));
+// Kernels, so that the optimized device code keeps them (device functions no
+// kernel uses are dropped at -O3 without relocatable device code).
+__global__ void ir_library(const CH* x, CH* y) { *y = Kokkos::sinh(*x); }
+__global__ void ir_expression(const CH* x, CH* y) {
+  *y = CH(Kokkos::sinh(Kokkos::complex<float>(*x)));
 }
-KOKKOS_FUNCTION CH ir_cosh(const CH& x) { return Kokkos::cosh(x); }
+__global__ void ir_cosh(const CH* x, CH* y) { *y = Kokkos::cosh(*x); }
 EOF
     (cd "$BUILD_DIR" && eval "\"\$CXX\" $FLAGS -O0 --offload-device-only -S -emit-llvm \"\$LOG_DIR/sinh_ir.cpp\" -o \"\$LOG_DIR/sinh_ir.ll\"" \
       > "$LOG_DIR/sinh_ir.log" 2>&1)

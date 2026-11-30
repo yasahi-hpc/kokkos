@@ -39,6 +39,27 @@ paths are worth a run if both ROCm versions are installed.
 
 ## 1. Validate the committed work
 
+### Sixth run: job 6117902 (2026-11-30, `22819be8f`)
+
+Test results as before. The device compiler's options with the tests' flags (`-###`):
+`-O3 -fno-rounding-math -gheterogeneous-dwarf=diexpression`; the tests' `CXX_FLAGS` are
+`-g -std=gnu++20 -fno-rtti -fno-gpu-rdc -xhip --offload-arch=gfx90a`. So **the Debug
+build optimizes device code at -O3**, as hipcc does when no `-O` is given; this explains
+Debug = Release. No fast-math or signed-zero flags are involved.
+
+The optimized IR held only one function: without relocatable device code, `-O3` drops
+device functions that no kernel uses, and the three probe functions were plain
+`KOKKOS_FUNCTION`s. They are now `__global__` kernels (`ir_library`, `ir_expression`,
+`ir_cosh`, each `*y = f(*x)`), so their optimized code stays in `sinh_ir_opt.ll`.
+
+**Next**, two jobs:
+- `sbatch run_hip_mi250x.sh`: the optimized IR of the three kernels, to find the
+  transformation that turns −0 into +0 in the call but not in the expression.
+- The tests with device code at `-O0`, to confirm at run time that the optimization causes
+  it: `sbatch --export=ALL,CXX_FLAGS=-O0,BUILD_DIR=$PWD/build_hip_gfx90a_O0
+  run_hip_mi250x.sh`. Expected: `complex_half_sinh_signed_zero` and
+  `complex_half_compute_in_float` pass.
+
 ### Fifth run: job 6117730 (2026-11-30, `59060e448`): the device IR at -O0
 
 Test results as before (Serial complex 28; on HIP the two `sinh` failures). The device
