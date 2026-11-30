@@ -27,9 +27,12 @@ half_t cast_to_half(float val) {
   return half_t(__float2half(val));
 }
 
+// double rounds once, in software (Impl::half_constexpr_from), on the host and
+// the device: through float it would round twice, e.g. 2^-25 (1 + 2^-52) would
+// give 0 instead of 2^-24 (as found on SYCL, Aurora job 9127596).
 KOKKOS_INLINE_FUNCTION
 half_t cast_to_half(double val) {
-  return half_t(__float2half(static_cast<float>(val)));
+  return Impl::half_constexpr_from<half_t>(val);
 }
 
 KOKKOS_INLINE_FUNCTION
@@ -199,8 +202,14 @@ bhalf_t cast_to_bhalf(float val) { return bhalf_t::impl_type(val); }
 KOKKOS_INLINE_FUNCTION
 bhalf_t cast_to_bhalf(bool val) { return bhalf_t::impl_type(val); }
 
+// double, and the integers beyond 2^24, round once, in software
+// (Impl::half_constexpr_from): through float (or double, for 64-bit
+// integers) they would round twice, e.g. 2^30 + 2^22 + 1 would give 2^30
+// instead of 2^30 + 2^23.
 KOKKOS_INLINE_FUNCTION
-bhalf_t cast_to_bhalf(double val) { return bhalf_t::impl_type(val); }
+bhalf_t cast_to_bhalf(double val) {
+  return Impl::half_constexpr_from<bhalf_t>(val);
+}
 
 KOKKOS_INLINE_FUNCTION
 bhalf_t cast_to_bhalf(short val) { return bhalf_t::impl_type(val); }
@@ -209,21 +218,23 @@ KOKKOS_INLINE_FUNCTION
 bhalf_t cast_to_bhalf(unsigned short val) { return bhalf_t::impl_type(val); }
 
 KOKKOS_INLINE_FUNCTION
-bhalf_t cast_to_bhalf(int val) { return bhalf_t::impl_type(val); }
+bhalf_t cast_to_bhalf(int val) {
+  return Impl::half_constexpr_from<bhalf_t>(val);
+}
 
 KOKKOS_INLINE_FUNCTION
-bhalf_t cast_to_bhalf(unsigned int val) { return bhalf_t::impl_type(val); }
+bhalf_t cast_to_bhalf(unsigned int val) {
+  return Impl::half_constexpr_from<bhalf_t>(val);
+}
 
 KOKKOS_INLINE_FUNCTION
 bhalf_t cast_to_bhalf(long long val) {
-  // FIXME_HIP
-  return bhalf_t::impl_type(static_cast<double>(val));
+  return Impl::half_constexpr_from<bhalf_t>(val);
 }
 
 KOKKOS_INLINE_FUNCTION
 bhalf_t cast_to_bhalf(unsigned long long val) {
-  // FIXME_HIP
-  return bhalf_t::impl_type(static_cast<double>(val));
+  return Impl::half_constexpr_from<bhalf_t>(val);
 }
 
 KOKKOS_INLINE_FUNCTION

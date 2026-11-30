@@ -401,8 +401,10 @@ static_assert(half_constexpr_checks<Kokkos::Experimental::bhalf_t>());
 // pattern (decoded, and encoded back), the exact midpoints between neighbours
 // and the doubles next to them (where rounding through float would round
 // twice), and 64-bit integers. NaNs are not compared (their bits are not
-// specified).
-#if defined(KOKKOS_IMPL_HALF_IS_CONSTEXPR)
+// specified). The comparison runs at run time, so it needs no constexpr
+// half: it runs on every backend where half_t or bhalf_t is not float (HIP too,
+// whose conversions it checks against round to nearest even, once).
+#if !KOKKOS_HALF_T_IS_FLOAT || !KOKKOS_BHALF_T_IS_FLOAT
 // The checks, by kind: 0 decode (half_constexpr_to<float> vs float(h)),
 // 1 encode (half_constexpr_from(float(h)) vs the pattern), 2 the midpoints and
 // their neighbours (vs H(double)), 3 the integers (vs H(long long), H(int)).
@@ -532,18 +534,18 @@ void test_half_constexpr_path() {
 #endif
 
 TEST(TEST_CATEGORY, half_constexpr_path_matches_runtime) {
-#if defined(KOKKOS_IMPL_HALF_IS_CONSTEXPR) && !KOKKOS_HALF_T_IS_FLOAT
+#if !KOKKOS_HALF_T_IS_FLOAT
   test_half_constexpr_path<Kokkos::Experimental::half_t>();
 #else
-  GTEST_SKIP() << "half_t is not constexpr here";
+  GTEST_SKIP() << "half_t is float";
 #endif
 }
 
 TEST(TEST_CATEGORY, bhalf_constexpr_path_matches_runtime) {
-#if defined(KOKKOS_IMPL_HALF_IS_CONSTEXPR) && !KOKKOS_BHALF_T_IS_FLOAT
+#if !KOKKOS_BHALF_T_IS_FLOAT
   test_half_constexpr_path<Kokkos::Experimental::bhalf_t>();
 #else
-  GTEST_SKIP() << "bhalf_t is not constexpr here";
+  GTEST_SKIP() << "bhalf_t is float";
 #endif
 }
 
