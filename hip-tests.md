@@ -39,6 +39,58 @@ paths are worth a run if both ROCm versions are installed.
 
 ## 1. Validate the committed work
 
+### Ninth run: job 6121287 (2026-11-30, `7ca355aee`): the cause, an AMDGPU code-generation bug
+
+The standalone probe (Kokkos headers, no Kokkos runtime) reproduces the failure outside
+the tests:
+
+| Kernel on (0.75, −0) | result | |
+|---|---|---|
+| `Kokkos::sinh`, inlined | `3a94`, imag `0000` | sign lost |
+| `Kokkos::sinh` through a `noinline` function | `3a94`, imag `0000` | sign lost |
+| packed return of `complex<half_t>` alone | imag `8000` | fine |
+| `Kokkos::cosh` through a `noinline` function | imag `8000` | fine |
+
+So the packed return is not the cause (the earlier hypothesis was wrong). In the test file
+`sinh<half_t>` is inlined too (no separate definition in `TestHIP_Complex.cpp`'s IR).
+
+**The device assembly of the inlined kernel** (`sinh_probe.s`) ends with
+
+```
+v_fma_mixlo_f16 v0, v2, v0, 0      ; imag = half(cosh(r) * sin(i) + 0)
+v_cvt_f16_f32_e32 v1, v2           ; real
+v_lshlrev_b32_e32 v0, 16, v0
+v_or_b32_e32 v0, v0, v1
+global_store_dword v2, v0, s[6:7]
+```
+
+The back end turned the IR's `fptrunc(fmul float cosh, sin)` (the imaginary part
+`cosh(r) * sin(i)`, then the conversion to half) into one mixed-precision FMA with addend
+**+0**. For `sin(−0) = −0` the product is −0, and −0 + +0 = +0 in IEEE arithmetic, so the
+sign is lost. A multiplication may only be turned into an FMA with a **−0** addend (or
+with no-signed-zeros); +0 is wrong for exactly this case. So this is a **bug in the AMDGPU
+back end** (ROCm 6.4.3, gfx90a), below the LLVM IR, which is why the optimized IR looked
+correct. It explains every observation:
+- `-O0` works: no instruction selection of mixed FMAs;
+- `-ffp-contract=off` doesn't help: the source has no contraction, the back end makes it;
+- the written-out expression and `cosh` escape it: their inlined code and stores differ,
+  so the pattern doesn't form there.
+
+**Kokkos is correct.** The C++ semantics require −0, and both the std and CUDA backends
+give it.
+
+**Next:** a minimal reproducer without Kokkos (`fma_mix_repro.hip`, in the job). One
+float multiplication with result −0, converted to `_Float16`, stored packed with a second
+half (as `complex<half_t>`) and alone. It is compiled with plain `hipcc -O3` for the
+module's ROCm 6.4.3 and for `/opt/rocm` (7.1.1), to see whether a newer ROCm fixes it, and
+it prints any `v_fma_mix` in each one's device code. Rerun: `sbatch run_hip_mi250x.sh`.
+Then:
+- report it to AMD (ROCm/llvm-project) with the reproducer and the assembly;
+- decide about Kokkos: document it as a known compiler issue (the two tests fail on
+  affected ROCm versions), or work around it, e.g. an optimization barrier before the
+  conversion to half in HIP's `cast_to_half(float)` on the device, if the reproducer
+  confirms the pattern.
+
 ### Eighth run: job 6120850 (2026-11-30, `05ec530e1`)
 
 Test results as before. The standalone probe did not build: the tests' flags end with

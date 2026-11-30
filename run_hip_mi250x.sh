@@ -302,6 +302,65 @@ EOF
   fi
 fi
 
+# A minimal reproducer without Kokkos (hip-tests.md): the AMDGPU back end turns
+# fptrunc(fmul(a, b)) into v_fma_mixlo_f16 a, b, 0, whose +0 addend turns a -0
+# product into +0. Compiled with plain hipcc -O3 for each ROCm given in
+# REPRO_ROCMS (default: this job's, and /opt/rocm if it differs).
+if [ "${FMA_MIX_REPRO:-ON}" = ON ]; then
+  echo "===== Minimal reproducer: fptrunc(a * b) to half with a * b = -0"
+  cat > "$LOG_DIR/fma_mix_repro.hip" <<'EOF'
+#include <hip/hip_runtime.h>
+#include <cstdio>
+#include <cstring>
+// y[0]: the half of x[0] * x[1] (high 16 bits) packed with the half of x[2]
+// (low 16 bits), as Kokkos stores a complex<half_t>; y[1]: the half of
+// x[0] * x[1] alone. With x = {1, -0, 0.75} both must have the sign bit set.
+__global__ void packed(const float* x, unsigned* y) {
+  const _Float16 p = static_cast<_Float16>(x[0] * x[1]);
+  const _Float16 r = static_cast<_Float16>(x[2]);
+  unsigned short pb, rb;
+  __builtin_memcpy(&pb, &p, 2);
+  __builtin_memcpy(&rb, &r, 2);
+  y[0] = (unsigned(pb) << 16) | rb;
+}
+__global__ void alone(const float* x, unsigned short* y) {
+  const _Float16 p = static_cast<_Float16>(x[0] * x[1]);
+  __builtin_memcpy(y, &p, 2);
+}
+int main() {
+  const float h_x[3] = {1.0f, -0.0f, 0.75f};
+  float* d_x; unsigned* d_y; unsigned short* d_z;
+  if (hipMalloc(&d_x, sizeof h_x) || hipMalloc(&d_y, 4) || hipMalloc(&d_z, 2)) return 2;
+  hipMemcpy(d_x, h_x, sizeof h_x, hipMemcpyHostToDevice);
+  hipLaunchKernelGGL(packed, dim3(1), dim3(1), 0, 0, d_x, d_y);
+  hipLaunchKernelGGL(alone, dim3(1), dim3(1), 0, 0, d_x, d_z);
+  unsigned y; unsigned short z;
+  hipMemcpy(&y, d_y, 4, hipMemcpyDeviceToHost);
+  hipMemcpy(&z, d_z, 2, hipMemcpyDeviceToHost);
+  std::printf("    packed: %08x (expect 80003a00)%s\n", y, y == 0x80003a00u ? "" : "  <- WRONG");
+  std::printf("    alone:  %04x (expect 8000)%s\n", z, z == 0x8000u ? "" : "  <- WRONG");
+  return (y != 0x80003a00u) + (z != 0x8000u);
+}
+EOF
+  REPRO_ROCMS=${REPRO_ROCMS:-$ROCM_PATH $( [ "$(readlink -f /opt/rocm)" != "$(readlink -f "$ROCM_PATH")" ] && echo /opt/rocm)}
+  for R in $REPRO_ROCMS; do
+    tag=$(basename "$(readlink -f "$R")")
+    echo "  ROCm $R ($(cat "$R/.info/version" 2>/dev/null)):"
+    if "$R/bin/hipcc" -O3 --offload-arch=gfx90a "$LOG_DIR/fma_mix_repro.hip" -o "$LOG_DIR/fma_mix_repro_$tag" \
+         > "$LOG_DIR/fma_mix_repro_$tag.log" 2>&1; then
+      "$LOG_DIR/fma_mix_repro_$tag"; rrc=$?
+      "$R/bin/hipcc" -O3 --offload-arch=gfx90a --offload-device-only -S "$LOG_DIR/fma_mix_repro.hip" \
+        -o "$LOG_DIR/fma_mix_repro_$tag.s" > /dev/null 2>&1
+      echo "    v_fma_mix* / v_mad_mix* in the device code: $(grep -c -E 'v_(fma|mad)_mix' "$LOG_DIR/fma_mix_repro_$tag.s" 2>/dev/null)"
+      grep -E 'v_(fma|mad)_mix' "$LOG_DIR/fma_mix_repro_$tag.s" 2>/dev/null | sed 's/^\s*/      /' | head -4
+      record "minimal reproducer ($tag)" "$([ $rrc = 0 ] && echo 'ok (-0 kept)' || echo "sign lost in $rrc of 2")"
+    else
+      record "minimal reproducer ($tag)" "NOT BUILT (see $LOG_DIR/fma_mix_repro_$tag.log)"
+      grep -m3 error "$LOG_DIR/fma_mix_repro_$tag.log"
+    fi
+  done
+fi
+
 run_test() {  # run_test <executable suffix> <filter>
   local exe=$BUILD_DIR/core/unit_test/Kokkos_CoreUnitTest_$1 name="run $1 $2"
   if [ ! -x "$exe" ]; then
