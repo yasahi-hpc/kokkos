@@ -366,6 +366,62 @@ EOF
   done
 fi
 
+# ROCm's own conversions that Kokkos used for half_t(double) and bhalf_t from
+# double and wide integers (hip-tests.md, task 2), on the host and the device,
+# without Kokkos: does each round once, to nearest even? NATIVE_PROBE=OFF skips.
+if [ "${NATIVE_PROBE:-ON}" = ON ]; then
+  echo "===== ROCm conversions (no Kokkos): rounding once?"
+  cat > "$LOG_DIR/native_conv.hip" <<'EOF'
+#include <hip/hip_runtime.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_bf16.h>
+#include <cstdio>
+#include <cstring>
+// Each case is just above a midpoint (or a tie after rounding through float or
+// double), so one rounding goes up and two go down.
+__host__ __device__ void convert(unsigned short* r) {
+  const double d16 = 0x1.0000000000001p-25;   // half: 2^-24 = 0x0001
+  const double d8  = 0x1.0000000000001p-134;  // bf16: 2^-133 = 0x0001
+  const int i      = (1 << 30) + (1 << 22) + 1;                  // bf16 0x4e81
+  const long long l = (1ll << 62) + (1ll << 54) + 1;             // bf16 0x5e81
+  __half h = __float2half(static_cast<float>(d16));   // Kokkos's half_t(double)
+  __hip_bfloat16 b1(d8);                               // Kokkos's bhalf_t(double)
+  __hip_bfloat16 b2(i);                                // Kokkos's bhalf_t(int)
+  __hip_bfloat16 b3(static_cast<double>(l));           // Kokkos's bhalf_t(long long)
+  std::memcpy(&r[0], &h, 2);
+  std::memcpy(&r[1], &b1, 2);
+  std::memcpy(&r[2], &b2, 2);
+  std::memcpy(&r[3], &b3, 2);
+}
+__global__ void k(unsigned short* r) { convert(r); }
+int main() {
+  const char* names[4] = {"half(float(2^-25 (1+2^-52)))", "bf16(double 2^-134 (1+2^-52))",
+                          "bf16(int 2^30+2^22+1)", "bf16(double(2^62+2^54+1))"};
+  const unsigned short expect[4] = {0x0001, 0x0001, 0x4e81, 0x5e81};
+  unsigned short host[4], dev[4], *d;
+  convert(host);
+  if (hipMalloc(&d, sizeof dev)) return 2;
+  hipLaunchKernelGGL(k, dim3(1), dim3(1), 0, 0, d);
+  hipMemcpy(dev, d, sizeof dev, hipMemcpyDeviceToHost);
+  int bad = 0;
+  for (int c = 0; c < 4; ++c) {
+    std::printf("    %-32s host %04x device %04x (once: %04x)%s\n", names[c], host[c], dev[c],
+                expect[c], host[c] == expect[c] && dev[c] == expect[c] ? "" : "  <- rounds twice");
+    bad += (host[c] != expect[c]) + (dev[c] != expect[c]);
+  }
+  return bad;
+}
+EOF
+  if "$CXX" -O3 --offload-arch=gfx90a "$LOG_DIR/native_conv.hip" -o "$LOG_DIR/native_conv" \
+       > "$LOG_DIR/native_conv.log" 2>&1; then
+    "$LOG_DIR/native_conv"; nrc=$?
+    record "ROCm conversions (no Kokkos)" "$([ $nrc = 0 ] && echo 'all round once' || echo "$nrc of 8 round twice (expected before task 2's fix)")"
+  else
+    record "ROCm conversions (no Kokkos)" "NOT BUILT (see $LOG_DIR/native_conv.log)"
+    grep -m5 error "$LOG_DIR/native_conv.log"
+  fi
+fi
+
 run_test() {  # run_test <executable suffix> <filter>
   local exe=$BUILD_DIR/core/unit_test/Kokkos_CoreUnitTest_$1 name="run $1 $2"
   if [ ! -x "$exe" ]; then
@@ -404,7 +460,8 @@ for i in "${!STEP_NAMES[@]}"; do
   case "${STEP_RESULTS[$i]}" in ok*|*tests*) ;; *) status=1 ;; esac
 done
 echo "expected: complex/atomic 28 (Serial and HIP); numeric_traits 14 + 1 skipped;"
-echo "          half 18: 14 + 4 skipped (the std-only *_io_vs_std; *_constexpr_path_*,"
-echo "          not constexpr on HIP); mathematical_functions: all pass"
+echo "          half 18: 16 + 2 skipped (the std-only *_io_vs_std; *_constexpr_path_*"
+echo "          now run on HIP too); mathematical_functions: all pass;"
+echo "          ROCm conversions (no Kokkos): some round twice (what task 2 avoids)"
 echo "logs: $LOG_DIR (job output: $LOG_DIR/job.out)"
 exit $status
