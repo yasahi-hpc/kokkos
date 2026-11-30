@@ -665,7 +665,13 @@ class alignas(FloatType) floating_point_wrapper {
       return *this;
     }
     float result = static_cast<float>(val) * rhs;
-    val          = static_cast<impl_type>(result);
+#ifdef KOKKOS_ENABLE_HIP
+    // FIXME_HIP: through the cast function, whose workaround keeps the sign
+    // of a -0 product (see Kokkos_HIP_Half_Conversion.hpp).
+    val = cast_to_wrapper(result, val).val;
+#else
+    val = static_cast<impl_type>(result);
+#endif
     return *this;
   }
 

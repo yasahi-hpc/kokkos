@@ -12,8 +12,20 @@ namespace Kokkos::Experimental {
 KOKKOS_INLINE_FUNCTION
 half_t cast_to_half(half_t val) { return val; }
 
+// FIXME_HIP: the AMDGPU back end (ROCm 6.4.3 and 7.1.1, gfx90a) folds a float
+// product and its conversion to half, half(a * b), into
+// v_fma_mixlo_f16 a, b, 0. The +0 addend turns a -0 product into +0
+// (-0 + +0 = +0), e.g. the imaginary part of sinh(0.75 - 0i), computed in
+// float. An empty asm keeps the float in a register, so that the conversion
+// cannot be folded into a preceding multiplication. Remove once the back end
+// uses a -0 addend (or no fold) there.
 KOKKOS_INLINE_FUNCTION
-half_t cast_to_half(float val) { return half_t(__float2half(val)); }
+half_t cast_to_half(float val) {
+#ifdef __HIP_DEVICE_COMPILE__
+  asm volatile("" : "+v"(val));
+#endif
+  return half_t(__float2half(val));
+}
 
 KOKKOS_INLINE_FUNCTION
 half_t cast_to_half(double val) {
