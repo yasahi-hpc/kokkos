@@ -30,7 +30,7 @@ paths are worth a run if both ROCm versions are installed.
 
 | # | Task | Kind | Expected |
 |---|---|---|---|
-| 1 | Validate the committed work: the complex, half and numeric-trait tests on Serial and HIP | required | passes, except possibly the special values and signed zeros (as on SYCL) |
+| 1 | ~~Validate the committed work: the complex, half and numeric-trait tests on Serial and HIP~~ | done 2026-12-01 (job 6121905) | all pass. On the way: wrong `std::complex` references under clang's HIP `<complex>` (tests fixed), and an AMDGPU code-generation bug that loses −0 in `half(a * b)` (worked around, `FIXME_HIP`; bug report below) |
 | 2 | Run the software/hardware rounding comparison on HIP too, then fix HIP's double rounding | required (a predicted bug) | `half_t(double)` rounds twice, through float; `bhalf_t` from 64-bit integers maybe too |
 | 3 | The complete core test suite on HIP, Release; compare a failure with the base `a360acf37` | required | passes as on the base |
 | 4 | B4b-HIP: `constexpr` `half_t`/`bhalf_t` on HIP (with it CH5 and B4c on HIP) | optional, uncertain | try the workaround with the real ROCm headers; else stays future work |
@@ -39,7 +39,23 @@ paths are worth a run if both ROCm versions are installed.
 
 ## 1. Validate the committed work
 
-### Workaround (2026-11-30), to verify
+### Eleventh run: job 6121905 (2026-12-01, `cda0eb9a9`): the workaround works; task 1 done
+
+| Step | Serial | HIP |
+|---|---|---|
+| `*complex*:*atomic*` | 28 pass | **28 pass** |
+| `*numeric_traits*` | 14 pass, 1 skip | 14 pass, 1 skip |
+| `*half*` (`Default`) | — | **14 pass, 4 skip** (incl. the new `half_`/`bhalf_float_product_signed_zero`) |
+| `*mathematical_functions*` | 27 pass | 26 pass, 1 skip |
+| standalone `sinh(0.75 − 0i)` probe | — | `ok (all -0)`: inlined and `noinline` now `8000` |
+| minimal reproducer, no Kokkos | — | still wrong with ROCm 6.4.3 **and 7.1.1** (AMD clang 20, roc-7.1.1, now really used): `v_fma_mixlo_f16 …, 0` in both |
+
+All builds succeed; the only warnings are the 4 occupancy notes. So with the `FIXME_HIP`
+workaround every complex, half, numeric-trait and math test passes on the MI250X (Debug,
+device code at `-O3`). The compiler bug itself remains in both ROCm versions (bug report
+below). **Task 1 is done.**
+
+### Workaround (2026-11-30)
 
 As decided: a workaround for HIP builds only, marked `FIXME_HIP`:
 - `HIP/Kokkos_HIP_Half_Conversion.hpp`, `cast_to_half(float)`: in the device pass an empty
@@ -55,9 +71,7 @@ As decided: a workaround for HIP builds only, marked `FIXME_HIP`:
   `warning #`. Expected `*half*` counts: HIP 18 = 14 + 4 skipped, SYCL 18 = 16 + 2.
 - The reproducer loop now really uses each ROCm's own clang (see the tenth run).
 
-Rerun: `sbatch run_hip_mi250x.sh`. Expected: complex 28 on Serial and HIP, `*half*` 14 + 4
-skipped, the standalone probe `ok (all -0)` (it goes through `cast_to_half`), and the
-minimal reproducer (no Kokkos) still wrong for 6.4.3. 7.1.1 is now really tested.
+Verified in job 6121905 (above).
 
 ### Tenth run: job 6121523 (2026-11-30, `d3ce0127e`): the minimal reproducer confirms it
 
@@ -493,10 +507,12 @@ involved (the same with `-ffp-contract=off`), and `-O0` is correct.
 
 **Environment.**
 - GPU: AMD Instinct MI250X (gfx90a).
-- Compiler: AMD clang version 19.0.0git (roc-6.4.3 25224
-  d366fa84f3fdcbd4b10847ebd5db572ae12a34fb), ROCm 6.4.3, HIP 6.4.43484.
+- Compilers (both affected, the same output and code):
+  - ROCm 6.4.3: AMD clang version 19.0.0git (roc-6.4.3 25224
+    d366fa84f3fdcbd4b10847ebd5db572ae12a34fb), HIP 6.4.43484;
+  - ROCm 7.1.1: AMD clang version 20.0.0git (roc-7.1.1 25444
+    27682a16360e33e37c4f3cc6adf9a620733f8fe1).
 - Flags: `hipcc -O3 --offload-arch=gfx90a`.
-- ROCm 7.1.1: to be confirmed (the first attempt used the 6.4.3 clang).
 
 **Reproducer** (`fma_mix_repro.hip`):
 
@@ -530,7 +546,7 @@ hipcc -O3 --offload-arch=gfx90a fma_mix_repro.hip -o fma_mix_repro && ./fma_mix_
 hipcc -O3 --offload-arch=gfx90a --offload-device-only -S fma_mix_repro.hip -o -
 ```
 
-**Generated code** (ROCm 6.4.3):
+**Generated code** (ROCm 6.4.3; 7.1.1 emits the same `v_fma_mixlo_f16 v1, s4, v1, 0`):
 
 ```
 _Z5alonePKfPt:
