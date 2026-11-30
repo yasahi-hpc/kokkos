@@ -1851,10 +1851,11 @@ struct TestComplexInverseSpecialValues {
         {RealType(-2), z0},   {RealType(-2), -z0},
         {-z0, RealType(2.5)}, {-RealType(1e8), RealType(0.5)}};
     const std::complex<RealType> cut_ref[NC] = {
-        std::asin(cut_in[0]),  std::asin(cut_in[1]),  std::acos(cut_in[2]),
-        std::acos(cut_in[3]),  std::atanh(cut_in[4]), std::atanh(cut_in[5]),
-        std::acosh(cut_in[6]), std::acosh(cut_in[7]), std::asinh(cut_in[8]),
-        std::asinh(cut_in[9])};
+        complex_ref::asin(cut_in[0]),  complex_ref::asin(cut_in[1]),
+        complex_ref::acos(cut_in[2]),  complex_ref::acos(cut_in[3]),
+        complex_ref::atanh(cut_in[4]), complex_ref::atanh(cut_in[5]),
+        complex_ref::acosh(cut_in[6]), complex_ref::acosh(cut_in[7]),
+        complex_ref::asinh(cut_in[8]), complex_ref::asinh(cut_in[9])};
     for (int c = 0; c < NC; ++c) {
       EXPECT_TRUE(check(h_cut(c).real(), cut_ref[c].real(), true) &&
                   check(h_cut(c).imag(), cut_ref[c].imag(), true))
@@ -2713,11 +2714,10 @@ void test_complex_half_compute_in_float() {
             // Which operation, inputs and results (to tell a contraction or
             // conversion difference from a wrong result).
             Kokkos::printf(
-                "device %s: op %d on (%g,%g), (%g,%g): (%g,%g) [%04x,%04x] "
-                "vs (%g,%g) [%04x,%04x]\n",
-                Kokkos::Experimental::Impl::is_bfloat16<H>::value ? "bhalf"
-                                                                  : "half",
-                k, double(in(i, 0).real()), double(in(i, 0).imag()),
+                "device (bf16 %d): op %d on (%g,%g), (%g,%g): (%g,%g) "
+                "[%04x,%04x] vs (%g,%g) [%04x,%04x]\n",
+                int(Kokkos::Experimental::Impl::is_bfloat16<H>::value), k,
+                double(in(i, 0).real()), double(in(i, 0).imag()),
                 double(in(i, 1).real()), double(in(i, 1).imag()),
                 double(r.real()), double(r.imag()),
                 unsigned(Kokkos::bit_cast<std::uint16_t>(r.real())),
@@ -2755,6 +2755,65 @@ void test_complex_half_compute_in_float() {
   EXPECT_TRUE(Kokkos::isfinite(static_cast<float>(a.real())) &&
               Kokkos::isfinite(static_cast<float>(a.imag())))
       << a;
+}
+
+// sinh(0.75 - 0i) = (sinh 0.75, -0) for half_t: on the MI250X device the
+// half path gave +0 (job 6116790), where complex<float> on the same values
+// gives -0. Each step is printed from the device with its bits, to find where
+// the sign of zero goes; the inputs come from a View, so nothing is folded.
+template <class H>
+void test_complex_half_sinh_signed_zero() {
+  using CH = Kokkos::complex<H>;
+  using CF = Kokkos::complex<float>;
+  Kokkos::View<CH[1], TEST_EXECSPACE> in("in");
+  Kokkos::View<std::uint32_t[8], TEST_EXECSPACE> out("out");
+  auto h_in = Kokkos::create_mirror_view(in);
+  h_in(0)   = CH(H(0.75f), Kokkos::bit_cast<H>(std::uint16_t(0x8000)));
+  Kokkos::deep_copy(in, h_in);
+  Kokkos::parallel_for(
+      Kokkos::RangePolicy<TEST_EXECSPACE>(0, 1), KOKKOS_LAMBDA(int) {
+        const CH x    = in(0);
+        const float i = static_cast<float>(x.imag());
+        const float r = static_cast<float>(x.real());
+        const CF xf(x);
+        const CF sf = Kokkos::sinh(xf);
+        const CH back(sf);
+        const CH sh = Kokkos::sinh(x);
+        out(0)      = Kokkos::bit_cast<std::uint16_t>(x.imag());
+        out(1)      = Kokkos::bit_cast<std::uint32_t>(i);
+        out(2)      = Kokkos::bit_cast<std::uint32_t>(Kokkos::sin(i));
+        out(3) =
+            Kokkos::bit_cast<std::uint32_t>(Kokkos::cosh(r) * Kokkos::sin(i));
+        out(4) = Kokkos::bit_cast<std::uint32_t>(sf.imag());
+        out(5) = Kokkos::bit_cast<std::uint16_t>(back.imag());
+        out(6) = Kokkos::bit_cast<std::uint16_t>(sh.imag());
+        out(7) = Kokkos::bit_cast<std::uint32_t>(xf.imag());
+        Kokkos::printf(
+            "sinh signed zero (bf16 %d): x.imag %04x, float(x.imag) %08x, "
+            "xf.imag %08x, sin %08x, cosh*sin %08x, sinh(complex<float>).imag "
+            "%08x, back to half %04x, sinh(complex<half>).imag %04x\n",
+            int(Kokkos::Experimental::Impl::is_bfloat16<H>::value),
+            unsigned(out(0)), unsigned(out(1)), unsigned(out(7)),
+            unsigned(out(2)), unsigned(out(3)), unsigned(out(4)),
+            unsigned(out(5)), unsigned(out(6)));
+      });
+  auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), out);
+  EXPECT_EQ(h(4), 0x80000000u) << "sinh(complex<float>(0.75, -0)).imag";
+  EXPECT_EQ(h(5), 0x8000u) << "complex<H>(complex<float>) of -0";
+  EXPECT_EQ(h(6), 0x8000u) << "sinh(complex<H>(0.75, -0)).imag";
+}
+
+TEST(TEST_CATEGORY, complex_half_sinh_signed_zero) {
+#if KOKKOS_HALF_T_IS_FLOAT && KOKKOS_BHALF_T_IS_FLOAT
+  GTEST_SKIP() << "half_t and bhalf_t are float";
+#else
+#if !KOKKOS_HALF_T_IS_FLOAT
+  test_complex_half_sinh_signed_zero<Kokkos::Experimental::half_t>();
+#endif
+#if !KOKKOS_BHALF_T_IS_FLOAT
+  test_complex_half_sinh_signed_zero<Kokkos::Experimental::bhalf_t>();
+#endif
+#endif
 }
 
 TEST(TEST_CATEGORY, complex_half_compute_in_float) {
