@@ -557,6 +557,60 @@ TEST(TEST_CATEGORY, bhalf_bool_conversion) {
   test_bhalf_bool_cast_functions();
 }
 
+// A float product of -0 converted to the half type keeps its sign: H(a * b)
+// and h *= b, on the host and in a kernel, with the operands from a View (so
+// nothing is folded at compile time). The AMDGPU back end turned
+// half(a * b) into v_fma_mixlo_f16 a, b, 0, i.e. +0 (FIXME_HIP in
+// Kokkos_HIP_Half_Conversion.hpp).
+template <class H>
+void test_half_float_product_signed_zero() {
+  Kokkos::View<float[2], TEST_EXECSPACE> x("x");
+  Kokkos::View<std::uint16_t[4], TEST_EXECSPACE> y("y");
+  auto h_x = Kokkos::create_mirror_view(x);
+  h_x(0)   = 0.75f;
+  h_x(1)   = -0.0f;
+  Kokkos::deep_copy(x, h_x);
+  Kokkos::parallel_for(
+      Kokkos::RangePolicy<TEST_EXECSPACE>(0, 1), KOKKOS_LAMBDA(int) {
+        const H p = static_cast<H>(x(0) * x(1));
+        H q       = static_cast<H>(x(0));
+        q *= x(1);
+        const H r = static_cast<H>(-x(0) * x(1));  // +0: unchanged
+        H s       = static_cast<H>(x(0));
+        s *= -x(1);
+        y(0) = Kokkos::bit_cast<std::uint16_t>(p);
+        y(1) = Kokkos::bit_cast<std::uint16_t>(q);
+        y(2) = Kokkos::bit_cast<std::uint16_t>(r);
+        y(3) = Kokkos::bit_cast<std::uint16_t>(s);
+      });
+  auto h_y = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), y);
+  EXPECT_EQ(h_y(0), 0x8000u) << "H(0.75f * -0.f) on the device";
+  EXPECT_EQ(h_y(1), 0x8000u) << "H(0.75f) *= -0.f on the device";
+  EXPECT_EQ(h_y(2), 0x0000u) << "H(-0.75f * -0.f) on the device";
+  EXPECT_EQ(h_y(3), 0x0000u) << "H(0.75f) *= +0.f on the device";
+  const H hp = static_cast<H>(h_x(0) * h_x(1));
+  H hq       = static_cast<H>(h_x(0));
+  hq *= h_x(1);
+  EXPECT_EQ(Kokkos::bit_cast<std::uint16_t>(hp), 0x8000u) << "on the host";
+  EXPECT_EQ(Kokkos::bit_cast<std::uint16_t>(hq), 0x8000u) << "on the host";
+}
+
+TEST(TEST_CATEGORY, half_float_product_signed_zero) {
+#if KOKKOS_HALF_T_IS_FLOAT
+  GTEST_SKIP() << "half_t is float";
+#else
+  test_half_float_product_signed_zero<Kokkos::Experimental::half_t>();
+#endif
+}
+
+TEST(TEST_CATEGORY, bhalf_float_product_signed_zero) {
+#if KOKKOS_BHALF_T_IS_FLOAT
+  GTEST_SKIP() << "bhalf_t is float";
+#else
+  test_half_float_product_signed_zero<Kokkos::Experimental::bhalf_t>();
+#endif
+}
+
 TEST(TEST_CATEGORY, half_conversion) { test_half_conversion(); }
 
 TEST(TEST_CATEGORY, bhalf_conversion) { test_bhalf_conversion(); }

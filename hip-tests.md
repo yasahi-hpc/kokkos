@@ -39,6 +39,26 @@ paths are worth a run if both ROCm versions are installed.
 
 ## 1. Validate the committed work
 
+### Workaround (2026-11-30), to verify
+
+As decided: a workaround for HIP builds only, marked `FIXME_HIP`:
+- `HIP/Kokkos_HIP_Half_Conversion.hpp`, `cast_to_half(float)`: in the device pass an empty
+  `asm volatile("" : "+v"(val))` before `__float2half`, so the conversion can't be folded
+  into a preceding multiplication.
+- `impl/Kokkos_Half_FloatingPointWrapper.hpp`, `operator*=(float)`: under
+  `KOKKOS_ENABLE_HIP` it ends through the cast function instead of
+  `static_cast<impl_type>(float)`, which bypassed it. Only `*=` is affected: the wrong
+  +0 addend only arises for a pure multiplication.
+- New tests `half_float_product_signed_zero` and `bhalf_...` (`TestHalfConversion.hpp`,
+  in `*half*`): `H(a * b)` and `h *= b` with a −0 product from a View, on the device and
+  the host, and the +0 cases unchanged. They pass on the shim; nvcc compiles them with 0
+  `warning #`. Expected `*half*` counts: HIP 18 = 14 + 4 skipped, SYCL 18 = 16 + 2.
+- The reproducer loop now really uses each ROCm's own clang (see the tenth run).
+
+Rerun: `sbatch run_hip_mi250x.sh`. Expected: complex 28 on Serial and HIP, `*half*` 14 + 4
+skipped, the standalone probe `ok (all -0)` (it goes through `cast_to_half`), and the
+minimal reproducer (no Kokkos) still wrong for 6.4.3. 7.1.1 is now really tested.
+
 ### Tenth run: job 6121523 (2026-11-30, `d3ce0127e`): the minimal reproducer confirms it
 
 `fma_mix_repro.hip`, no Kokkos: `static_cast<_Float16>(x[0] * x[1])` with
@@ -47,10 +67,10 @@ paths are worth a run if both ROCm versions are installed.
 | ROCm | packed with a second half | alone | device code |
 |---|---|---|---|
 | 6.4.3 (the `amd` module) | `00003a00` (expected `80003a00`) | `0000` (expected `8000`) | `v_fma_mixlo_f16 v2, s4, v2, 0` |
-| 7.1.1 (`/opt/rocm`) | `00003a00` | `0000` | the same |
+| "7.1.1" (`/opt/rocm`) | `00003a00` | `0000` | the same; **but compiled by the 6.4.3 clang** (`.ident`: `roc-6.4.3`): hipcc finds its clang through the exported `ROCM_PATH`, so 7.1.1 was not tested. The job now sets `ROCM_PATH`, `HIP_PATH` and `HIP_CLANG_PATH` per ROCm and prints the compiler |
 
 So **every** `half(a * b)` whose product is −0 comes out as +0 in optimized device code
-on gfx90a with both ROCm versions, whenever the back end folds the multiplication and the
+on gfx90a with ROCm 6.4.3 (7.1.1 not yet tested, see the table), whenever the back end folds the multiplication and the
 conversion into `v_fma_mixlo_f16 a, b, 0`. The +0 addend is wrong; −0 would be exact. It
 is not tied to Kokkos, to complex numbers, or to the store layout. In Kokkos it shows
 wherever a float product is converted to `half_t` on the device. That is the case in the
@@ -457,6 +477,94 @@ constant expression, and `operator __half_raw()` is not `constexpr`.
 If both versions are installed: task 1 with ROCm < 6.4 (host: float path) and ≥ 6.4 (host:
 `__half`'s operators). The results should be identical; a difference points to ROCm's host
 half arithmetic.
+
+## Bug report: AMDGPU folds `fptrunc(fmul)` into `v_fma_mix*` with a +0 addend
+
+Draft for an issue at ROCm/llvm-project (AMDGPU back end). Written for AMD's compiler
+developers; it stands on its own.
+
+**Summary.** On gfx90a, `-O3` turns the conversion to half of a single-precision
+product, `(_Float16)(a * b)`, into `v_fma_mixlo_f16 a, b, 0`. The addend is +0, so a
+product of −0 becomes +0 (−0 + +0 = +0 in round-to-nearest). A plain multiplication
+can only be rewritten as an FMA with a −0 addend (or under no-signed-zeros), so the
+result differs from the source semantics: `(_Float16)(1.0f * -0.0f)` must be −0
+(`0x8000`), the device returns +0 (`0x0000`). No fast-math or contraction flag is
+involved (the same with `-ffp-contract=off`), and `-O0` is correct.
+
+**Environment.**
+- GPU: AMD Instinct MI250X (gfx90a).
+- Compiler: AMD clang version 19.0.0git (roc-6.4.3 25224
+  d366fa84f3fdcbd4b10847ebd5db572ae12a34fb), ROCm 6.4.3, HIP 6.4.43484.
+- Flags: `hipcc -O3 --offload-arch=gfx90a`.
+- ROCm 7.1.1: to be confirmed (the first attempt used the 6.4.3 clang).
+
+**Reproducer** (`fma_mix_repro.hip`):
+
+```cpp
+#include <hip/hip_runtime.h>
+#include <cstdio>
+
+__global__ void alone(const float* x, unsigned short* y) {
+  const _Float16 p = static_cast<_Float16>(x[0] * x[1]);
+  __builtin_memcpy(y, &p, 2);
+}
+
+int main() {
+  const float h_x[2] = {1.0f, -0.0f};
+  float* d_x;
+  unsigned short* d_y;
+  hipMalloc(&d_x, sizeof h_x);
+  hipMalloc(&d_y, 2);
+  hipMemcpy(d_x, h_x, sizeof h_x, hipMemcpyHostToDevice);
+  hipLaunchKernelGGL(alone, dim3(1), dim3(1), 0, 0, d_x, d_y);
+  unsigned short y;
+  hipMemcpy(&y, d_y, 2, hipMemcpyDeviceToHost);
+  std::printf("%04x (expected 8000)\n", y);
+  return y != 0x8000;
+}
+```
+
+```bash
+hipcc -O3 --offload-arch=gfx90a fma_mix_repro.hip -o fma_mix_repro && ./fma_mix_repro
+# prints: 0000 (expected 8000)
+hipcc -O3 --offload-arch=gfx90a --offload-device-only -S fma_mix_repro.hip -o -
+```
+
+**Generated code** (ROCm 6.4.3):
+
+```
+_Z5alonePKfPt:
+	s_load_dwordx4 s[0:3], s[4:5], 0x0
+	v_mov_b32_e32 v0, 0
+	s_waitcnt lgkmcnt(0)
+	s_load_dwordx2 s[0:1], s[0:1], 0x0
+	s_waitcnt lgkmcnt(0)
+	v_mov_b32_e32 v1, s1
+	v_fma_mixlo_f16 v1, s0, v1, 0        ; (half)(x0 * x1 + 0): -0 becomes +0
+	global_store_short v0, v1, s[2:3]
+	s_endpgm
+```
+
+The optimized LLVM IR is correct (`fmul float` followed by `fptrunc float to half`); the
+fold happens in instruction selection. The same happens when the half is stored packed
+with a second half into a dword (`v_fma_mixlo_f16 …, 0`, then `v_lshlrev_b32` and
+`v_or_b32`).
+
+**Expected.** `0x8000`. Either keep `v_mul_f32` + `v_cvt_f16_f32`, or use the mixed FMA
+with a −0 addend (`v_fma_mixlo_f16 v1, s0, v1, -0`; whether the encoding allows that
+literal, or a neg modifier on a 0 operand, is for the back end to decide), which is exact
+for every input.
+
+**Impact.** Every half conversion of a float product that is −0 loses the sign. In Kokkos
+this shows in the half-precision complex functions, which compute in float and convert
+back: the imaginary part of `sinh(0.75 − 0i)` is +0 instead of −0.
+
+**Workaround** (used in Kokkos for HIP, `FIXME_HIP` in `Kokkos_HIP_Half_Conversion.hpp`):
+an empty inline `asm volatile("" : "+v"(val))` on the float before the conversion
+prevents the fold.
+
+**How it was found.** The Kokkos test `complex_half_compute_in_float` failed on the
+MI250X device only, in 8 cases, all `sinh(0.75 − 0i)` (jobs 6092394 to 6121523 above).
 
 ## Future work
 

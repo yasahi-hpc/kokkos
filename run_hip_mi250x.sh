@@ -346,11 +346,16 @@ EOF
   for R in $REPRO_ROCMS; do
     tag=$(basename "$(readlink -f "$R")")
     echo "  ROCm $R ($(cat "$R/.info/version" 2>/dev/null)):"
-    if "$R/bin/hipcc" -O3 --offload-arch=gfx90a "$LOG_DIR/fma_mix_repro.hip" -o "$LOG_DIR/fma_mix_repro_$tag" \
+    # hipcc finds its clang and runtime through ROCM_PATH (exported above for
+    # the module's ROCm), so point it at this ROCm; otherwise every hipcc
+    # uses the module's clang (job 6121523: the "7.1.1" build was roc-6.4.3).
+    RENV="ROCM_PATH=$R HIP_PATH=$R HIP_CLANG_PATH=$R/llvm/bin LD_LIBRARY_PATH=$R/lib:${LD_LIBRARY_PATH:-}"
+    if env $RENV "$R/bin/hipcc" -O3 --offload-arch=gfx90a "$LOG_DIR/fma_mix_repro.hip" -o "$LOG_DIR/fma_mix_repro_$tag" \
          > "$LOG_DIR/fma_mix_repro_$tag.log" 2>&1; then
-      "$LOG_DIR/fma_mix_repro_$tag"; rrc=$?
-      "$R/bin/hipcc" -O3 --offload-arch=gfx90a --offload-device-only -S "$LOG_DIR/fma_mix_repro.hip" \
+      env $RENV "$LOG_DIR/fma_mix_repro_$tag"; rrc=$?
+      env $RENV "$R/bin/hipcc" -O3 --offload-arch=gfx90a --offload-device-only -S "$LOG_DIR/fma_mix_repro.hip" \
         -o "$LOG_DIR/fma_mix_repro_$tag.s" > /dev/null 2>&1
+      echo "    compiler: $(grep -m1 '\.ident' "$LOG_DIR/fma_mix_repro_$tag.s" | sed 's/.*"\(.*\)"/\1/')"
       echo "    v_fma_mix* / v_mad_mix* in the device code: $(grep -c -E 'v_(fma|mad)_mix' "$LOG_DIR/fma_mix_repro_$tag.s" 2>/dev/null)"
       grep -E 'v_(fma|mad)_mix' "$LOG_DIR/fma_mix_repro_$tag.s" 2>/dev/null | sed 's/^\s*/      /' | head -4
       record "minimal reproducer ($tag)" "$([ $rrc = 0 ] && echo 'ok (-0 kept)' || echo "sign lost in $rrc of 2")"
@@ -399,7 +404,7 @@ for i in "${!STEP_NAMES[@]}"; do
   case "${STEP_RESULTS[$i]}" in ok*|*tests*) ;; *) status=1 ;; esac
 done
 echo "expected: complex/atomic 28 (Serial and HIP); numeric_traits 14 + 1 skipped;"
-echo "          half 16: 12 + 4 skipped (the std-only *_io_vs_std; *_constexpr_path_*,"
+echo "          half 18: 14 + 4 skipped (the std-only *_io_vs_std; *_constexpr_path_*,"
 echo "          not constexpr on HIP); mathematical_functions: all pass"
 echo "logs: $LOG_DIR (job output: $LOG_DIR/job.out)"
 exit $status
