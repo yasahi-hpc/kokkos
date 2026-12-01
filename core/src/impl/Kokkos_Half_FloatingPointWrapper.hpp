@@ -39,7 +39,11 @@
 //   sycl::ext::oneapi::bfloat16 is not, so the cast functions use the same
 //   software conversions during constant evaluation (device pass), and always
 //   in the host pass (below).
-// - HIP: not constexpr (B4b-HIP: future work).
+// - HIP (B4b-HIP): as CUDA. ROCm's __half and __hip_bfloat16 have no constexpr
+//   constructor at all, and __half keeps its value in a union, so the bits are
+//   read and written through Impl::half_impl_bits/half_impl_from_bits, which
+//   use Kokkos::Impl::hip_half_bits_access for __half
+//   (Kokkos_HIP_Half_Impl_Type.hpp) and __builtin_bit_cast otherwise.
 // - SYCL host: DPC++'s host conversion sycl::half(float) rounds wrongly below
 //   2^-13 (it truncates, and ties do not go to even; seen with oneAPI 2024.0
 //   and 2026.1), and sycl::half's host arithmetic converts back through it.
@@ -51,14 +55,18 @@
 // KOKKOS_IMPL_HALF_IS_CONSTEXPR tells tests (and CH5) that half values can
 // appear in constant expressions; KOKKOS_IMPL_HALF_SOFTWARE_PATH() is true
 // where the software conversions and the float path are used: during constant
-// evaluation on CUDA and in the SYCL device pass, and always in the SYCL host
-// pass.
+// evaluation on CUDA, HIP and in the SYCL device pass, and always in the SYCL
+// host pass.
 #if defined(KOKKOS_IMPL_HALF_TYPE_STANDARD_SUPPORT) || \
     defined(KOKKOS_IMPL_BHALF_TYPE_STANDARD_SUPPORT)
 #define KOKKOS_IMPL_HALF_IS_CONSTEXPR
 #define KOKKOS_IMPL_HALF_CONSTEXPR constexpr
 #define KOKKOS_IMPL_HALF_SOFTWARE_PATH() false
 #elif defined(KOKKOS_ENABLE_CUDA)
+#define KOKKOS_IMPL_HALF_IS_CONSTEXPR
+#define KOKKOS_IMPL_HALF_CONSTEXPR constexpr
+#define KOKKOS_IMPL_HALF_SOFTWARE_PATH() __builtin_is_constant_evaluated()
+#elif defined(KOKKOS_ENABLE_HIP)
 #define KOKKOS_IMPL_HALF_IS_CONSTEXPR
 #define KOKKOS_IMPL_HALF_CONSTEXPR constexpr
 #define KOKKOS_IMPL_HALF_SOFTWARE_PATH() __builtin_is_constant_evaluated()
@@ -76,6 +84,30 @@
 #endif
 
 namespace Kokkos::Experimental::Impl {
+// The bits of a half implementation type T, also in constant expressions:
+// __builtin_bit_cast, except for HIP's __half (a union; see
+// Kokkos_HIP_Half_Impl_Type.hpp).
+template <class T>
+KOKKOS_INLINE_FUNCTION constexpr T half_impl_from_bits(std::uint16_t u) {
+  return __builtin_bit_cast(T, u);
+}
+template <class T>
+KOKKOS_INLINE_FUNCTION constexpr std::uint16_t half_impl_bits(const T& v) {
+  return __builtin_bit_cast(std::uint16_t, v);
+}
+#ifdef KOKKOS_ENABLE_HIP
+template <>
+KOKKOS_INLINE_FUNCTION constexpr __half half_impl_from_bits<__half>(
+    std::uint16_t u) {
+  return Kokkos::Impl::hip_half_bits_access(u);
+}
+template <>
+KOKKOS_INLINE_FUNCTION constexpr std::uint16_t half_impl_bits<__half>(
+    const __half& v) {
+  return v.*Kokkos::Impl::hip_half_bits_access::bits;
+}
+#endif
+
 /// @brief templated struct for determining if half_t is an alias to float.
 /// @tparam T The type to specialize on.
 template <class T>
@@ -356,12 +388,21 @@ class alignas(FloatType) floating_point_wrapper {
  public:
   // In-class initialization and defaulted default constructors not used
   // since Cuda supports half precision initialization via the below constructor
+#ifdef KOKKOS_ENABLE_HIP
+  // HIP: value-initializing __half activates its union's _Float16 member,
+  // whose bits can't be read in a constant expression; build +0 with the bits
+  // accessor instead (B4b-HIP).
+  KOKKOS_FUNCTION KOKKOS_IMPL_HALF_CONSTEXPR floating_point_wrapper()
+      : val(Impl::half_impl_from_bits<impl_type>(0)) {}
+#else
   KOKKOS_FUNCTION KOKKOS_IMPL_HALF_CONSTEXPR floating_point_wrapper() : val() {}
+#endif
 
   KOKKOS_FUNCTION KOKKOS_IMPL_HALF_CONSTEXPR
   floating_point_wrapper(bit_comparison_type rhs)
 #ifdef KOKKOS_IMPL_HALF_IS_CONSTEXPR
-      : val(__builtin_bit_cast(impl_type, rhs)){}
+      : val(Impl::half_impl_from_bits<impl_type>(
+            __builtin_bit_cast(std::uint16_t, rhs))){}
 #else
   {
     val = Kokkos::bit_cast<impl_type>(rhs);
@@ -1172,7 +1213,7 @@ KOKKOS_INLINE_FUNCTION constexpr H half_constexpr_from(T v) {
   } else {
     bits = half_int_to_bits<EB, MB>(v);
   }
-  return H(__builtin_bit_cast(typename H::impl_type, bits));
+  return H(half_impl_from_bits<typename H::impl_type>(bits));
 }
 
 // The half value h as T: exact for float and double; toward zero for the
@@ -1181,9 +1222,7 @@ template <class T, class H>
 KOKKOS_INLINE_FUNCTION constexpr T half_constexpr_to(H h) {
   constexpr bool bf16 = is_bfloat16<H>::value;
   const float f       = half_bits_to_float < bf16 ? 8 : 5,
-              bf16 ? 7
-                         : 10 > (__builtin_bit_cast(std::uint16_t,
-                                              typename H::impl_type(h)));
+              bf16 ? 7 : 10 > (half_impl_bits(typename H::impl_type(h)));
   if constexpr (std::is_same_v<T, bool>) {
     return f != 0.0f;
   } else {

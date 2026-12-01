@@ -179,8 +179,8 @@ inline void test_bhalf_bool_cast_functions() {
   EXPECT_EQ(errors, 0);
 }
 
-// Assigning a numeric-trait constant (a BitComparisonWrapper on HIP; on the
-// std backend, CUDA and SYCL a half value since B4c) goes through
+// Assigning a numeric-trait constant (a half value since B4c wherever half is
+// constexpr: the std backend, CUDA, SYCL and HIP) goes through
 // floating_point_wrapper::operator=(T), which needs
 // cast_to_half(half_t)/cast_to_bhalf(bhalf_t); the std backend lacked them, so
 // this failed to link. The result must have the bits of the constant.
@@ -352,10 +352,10 @@ void test_half_cast_overloads() {
   EXPECT_EQ(errors, 0);
 }
 
-// constexpr half_t and bhalf_t on the std backend (B4a), on CUDA (B4b-CUDA)
-// and on SYCL (B4b-SYCL): conversions, arithmetic, comparisons, compound
-// assignment and the numeric-trait constants are constant expressions. Not on
-// HIP (future work).
+// constexpr half_t and bhalf_t on the std backend (B4a), on CUDA (B4b-CUDA),
+// SYCL (B4b-SYCL) and HIP (B4b-HIP): conversions, arithmetic, comparisons,
+// compound assignment and the numeric-trait constants are constant
+// expressions.
 #ifdef KOKKOS_IMPL_HALF_IS_CONSTEXPR
 template <class H>
 constexpr H half_constexpr_compound() {
