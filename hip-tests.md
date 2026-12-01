@@ -33,7 +33,7 @@ paths are worth a run if both ROCm versions are installed.
 | 1 | ~~Validate the committed work: the complex, half and numeric-trait tests on Serial and HIP~~ | done 2026-12-01 (job 6121905) | all pass. On the way: wrong `std::complex` references under clang's HIP `<complex>` (tests fixed), and an AMDGPU code-generation bug that loses −0 in `half(a * b)` (worked around, `FIXME_HIP`; bug report below) |
 | 2 | ~~Run the software/hardware rounding comparison on HIP too, then fix HIP's double rounding~~ | done 2026-12-01 (job 6122313) | confirmed: ROCm's conversions (and Kokkos's detours) round twice for `half_t(double)` and `bhalf_t` from `double`, `int`, 64-bit integers; Kokkos now rounds once |
 | 3 | ~~The complete core test suite on HIP, Release; compare a failure with the base `a360acf37`~~ | done 2026-12-01 (jobs 6129090, 6129093): ctest 100% (58/58) on the branch and the base; only the branch's new tests differ | passes as on the base |
-| 4 | B4b-HIP: `constexpr` `half_t`/`bhalf_t` on HIP (with it CH5 and B4c on HIP) | optional, uncertain | try the workaround with the real ROCm headers; else stays future work |
+| 4 | B4b-HIP: `constexpr` `half_t`/`bhalf_t` on HIP (with it CH5 and B4c on HIP) | optional, uncertain; step 1 (premise probe, `hip_b4b_probe.sh`) ready 2026-12-01 | try the workaround with the real ROCm headers; else stays future work |
 | 5 | Benchmarks: the float path (CH3) and paired `__half2` (CH6) on AMD | optional | the float path costs nothing, as on the A100 |
 | 6 | Both ROCm sides of 6.4 (the host full-type switch) | optional | the same results |
 
@@ -580,22 +580,46 @@ What to look at (as planned):
 
 ## 4. B4b-HIP (optional)
 
-`constexpr` half on HIP needs a way to read `__half`'s bits during constant evaluation. ROCm
-keeps the value in a `protected` anonymous union (`_Float16 data; unsigned short __x;`,
-`amd_hip_fp16.h`; bf16 likewise). Clang rejects `__builtin_bit_cast` of a union in a
-constant expression, and `operator __half_raw()` is not `constexpr`.
-- **Workaround to try:** a derived `struct : __half { constexpr std::uint16_t bits()
-  const { return __x; } }`. It is valid only while `__x` is the active member, so every
-  compile-time value must come from the raw constructor `__half(__half_raw)`. On a mock
-  with HIP's layout (clang 17) this worked; reading after the defaulted constructor did
-  not. Check with the real ROCm headers and hipcc first: a compile-only probe, then
-  `half_constexpr_checks` (B4a's checks).
-- **If it works:** as B4b-SYCL. `KOKKOS_IMPL_HALF_CONSTEXPR`/`IS_CONSTEXPR` on HIP,
-  `KOKKOS_IMPL_HALF_SOFTWARE_PATH()` = `__builtin_is_constant_evaluated()`, `constexpr`
-  casts with the software branch. CH5 (`constexpr complex<half_t>`) and B4c (traits as half
-  values) follow automatically.
-- **If not:** it stays future work. It is better solved upstream: a `constexpr` bits
-  accessor or `constexpr` conversions in ROCm would make it as simple as SYCL.
+`constexpr` half on HIP needs a way to read and write `__half`'s bits during constant
+evaluation. ROCm keeps the value in a `protected` anonymous union (`_Float16 data;
+unsigned short __x;`, `amd_hip_fp16.h`; bf16 likewise). Clang rejects `__builtin_bit_cast`
+of a union in a constant expression, and `operator __half_raw()` is not `constexpr`. So the
+CUDA/SYCL technique (`__builtin_bit_cast` both ways) does not carry over.
+
+**Candidate technique (2026-12-01):**
+- **write:** the raw constructors `__half(__half_raw)` and
+  `__hip_bfloat16(__hip_bfloat16_raw)`, if they are `constexpr` and initialize `__x`;
+- **read:** a pointer to the protected member, formed in a derived class:
+  `struct half_access : __half { static constexpr unsigned short __half::*bits =
+  &half_access::__x; };` then `h.*half_access::bits` for any `__half h`. Standard C++,
+  no cast of the object. It is a constant expression only while `__x` is the active
+  member, i.e. for values built by the raw constructor (and copies of them); at run time
+  it reads the same bits as a `memcpy`.
+
+Checked here on a mock with ROCm's layout (clang 13): read after the raw constructor,
+after a copy and after an assignment are constant expressions. Reading after default
+construction is rejected ("read of member '__x' of union with active member 'data'"), as
+intended.
+
+**Step 1, premises with the real ROCm headers:** `hip_b4b_probe.sh`, compile-only, no GPU.
+Run it on the login node (`bash hip_b4b_probe.sh`, seconds), or with `sbatch`. It copies
+`amd_hip_fp16.h` and `amd_hip_bf16.h` into `hip_b4b_logs.<date>/` and compiles 18 small
+cases (host and device pass), each with the expected outcome:
+- expected ok: the raw constructors in `constexpr`; reading after them, after copy and
+  assignment, and inside a struct, for `__half` and `__hip_bfloat16`; the accessor at
+  run time;
+- expected error: reading after default construction; `__builtin_bit_cast` either way;
+  `constexpr __half(1.5f)`.
+
+Then:
+- **If the premises hold:** as B4b-CUDA/SYCL. `KOKKOS_IMPL_HALF_CONSTEXPR` and
+  `KOKKOS_IMPL_HALF_IS_CONSTEXPR` on HIP; `KOKKOS_IMPL_HALF_SOFTWARE_PATH()` =
+  `__builtin_is_constant_evaluated()`. The software conversions and the wrapper's
+  bit-pattern constructor use the raw constructor and the accessor on HIP instead of
+  `__builtin_bit_cast`. The HIP casts become `constexpr` with the software branch. Then
+  CH5 and B4c follow, and the B4a checks run on HIP.
+- **If not:** stays future work; the header copies show what blocks it (a raw constructor
+  that is not `constexpr`, or that initializes `data`).
 
 ## 5. Benchmarks (optional)
 
