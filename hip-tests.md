@@ -31,7 +31,7 @@ paths are worth a run if both ROCm versions are installed.
 | # | Task | Kind | Expected |
 |---|---|---|---|
 | 1 | ~~Validate the committed work: the complex, half and numeric-trait tests on Serial and HIP~~ | done 2026-12-01 (job 6121905) | all pass. On the way: wrong `std::complex` references under clang's HIP `<complex>` (tests fixed), and an AMDGPU code-generation bug that loses −0 in `half(a * b)` (worked around, `FIXME_HIP`; bug report below) |
-| 2 | Run the software/hardware rounding comparison on HIP too, then fix HIP's double rounding | required (a predicted bug); applied 2026-12-01, to verify | `half_t(double)` rounds twice, through float; `bhalf_t` from 64-bit integers maybe too |
+| 2 | ~~Run the software/hardware rounding comparison on HIP too, then fix HIP's double rounding~~ | done 2026-12-01 (job 6122313) | confirmed: ROCm's conversions (and Kokkos's detours) round twice for `half_t(double)` and `bhalf_t` from `double`, `int`, 64-bit integers; Kokkos now rounds once |
 | 3 | The complete core test suite on HIP, Release; compare a failure with the base `a360acf37` | required | passes as on the base |
 | 4 | B4b-HIP: `constexpr` `half_t`/`bhalf_t` on HIP (with it CH5 and B4c on HIP) | optional, uncertain | try the workaround with the real ROCm headers; else stays future work |
 | 5 | Benchmarks: the float path (CH3) and paired `__half2` (CH6) on AMD | optional | the float path costs nothing, as on the A100 |
@@ -39,7 +39,37 @@ paths are worth a run if both ROCm versions are installed.
 
 ## 1. Validate the committed work
 
-### Task 2 applied (2026-12-01), to verify
+### Twelfth run: job 6122313 (2026-12-01, `a50b1ebe2`): task 2 done
+
+| Step | Serial | HIP |
+|---|---|---|
+| `*complex*:*atomic*` | 28 pass | 28 pass |
+| `*numeric_traits*` | 14 pass, 1 skip | 14 pass, 1 skip |
+| `*half*` (`Default`) | — | **16 pass, 2 skip** (only the std-only `*_io_vs_std`) |
+| `*mathematical_functions*` | 27 pass | 26 pass, 1 skip |
+
+`half_constexpr_path_matches_runtime` and `bhalf_...` now run on HIP and pass on the host
+and the MI250X. Kokkos's conversions agree with round to nearest even, once, for every
+bit pattern, every midpoint and its neighbours, and the integers, including those just
+above a tie.
+
+ROCm's own conversions, the ones Kokkos used before (no Kokkos, ROCm 6.4.3), **all
+round twice**, on the host and the device, as predicted from the SYCL findings:
+
+| Conversion | input | ROCm (host, device) | once |
+|---|---|---|---|
+| `__float2half(float(d))` (Kokkos's old `half_t(double)`) | 2^-25 (1 + 2^-52) | `0000`, `0000` | `0001` |
+| `__hip_bfloat16(double)` | 2^-134 (1 + 2^-52) | `0000`, `0000` | `0001` |
+| `__hip_bfloat16(int)` | 2^30 + 2^22 + 1 | `4e80`, `4e80` | `4e81` |
+| `__hip_bfloat16(double(long long))` | 2^62 + 2^54 + 1 | `5e80`, `5e80` | `5e81` |
+
+The first and last were Kokkos's own detours (through `float`, through `double`). The
+middle two are ROCm's `__hip_bfloat16` constructors themselves, which evidently convert
+through `float`. The standalone `sinh` probe still passes (`ok (all -0)`), and the
+`v_fma_mixlo_f16` reproducer still fails with ROCm 6.4.3 and 7.1.1 (the compiler bug, not
+Kokkos; worked around).
+
+### Task 2 applied (2026-12-01)
 
 As on SYCL, in `HIP/Kokkos_HIP_Half_Conversion.hpp`:
 - `cast_to_half(double)`: was `__float2half(static_cast<float>(val))`, rounding twice;
@@ -71,9 +101,7 @@ documents what the fix avoids, so the job's exit status is non-zero by design.
 `half_float_product_signed_zero` passes; nvcc compiles the test object with 0
 `warning #`. HIP itself can't be compiled here.
 
-Rerun: `sbatch run_hip_mi250x.sh`. Expected: `*half*` 16 pass, 2 skip (the two
-`*_io_vs_std`), complex 28 on Serial and HIP, and the ROCm-conversion step showing which
-native conversions round twice.
+Verified in job 6122313 (above).
 
 ### Eleventh run: job 6121905 (2026-12-01, `cda0eb9a9`): the workaround works; task 1 done
 
