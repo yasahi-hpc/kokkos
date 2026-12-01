@@ -33,7 +33,7 @@ paths are worth a run if both ROCm versions are installed.
 | 1 | ~~Validate the committed work: the complex, half and numeric-trait tests on Serial and HIP~~ | done 2026-12-01 (job 6121905) | all pass. On the way: wrong `std::complex` references under clang's HIP `<complex>` (tests fixed), and an AMDGPU code-generation bug that loses −0 in `half(a * b)` (worked around, `FIXME_HIP`; bug report below) |
 | 2 | ~~Run the software/hardware rounding comparison on HIP too, then fix HIP's double rounding~~ | done 2026-12-01 (job 6122313) | confirmed: ROCm's conversions (and Kokkos's detours) round twice for `half_t(double)` and `bhalf_t` from `double`, `int`, 64-bit integers; Kokkos now rounds once |
 | 3 | ~~The complete core test suite on HIP, Release; compare a failure with the base `a360acf37`~~ | done 2026-12-01 (jobs 6129090, 6129093): ctest 100% (58/58) on the branch and the base; only the branch's new tests differ | passes as on the base |
-| 4 | B4b-HIP: `constexpr` `half_t`/`bhalf_t` on HIP (with it CH5 and B4c on HIP) | optional, uncertain; step 1 (premise probe, `hip_b4b_probe.sh`) ready 2026-12-01 | try the workaround with the real ROCm headers; else stays future work |
+| 4 | B4b-HIP: `constexpr` `half_t`/`bhalf_t` on HIP (with it CH5 and B4c on HIP) | optional, uncertain; round 1: ROCm's constructors aren't `constexpr`; round 2 (revised technique) ready | try the workaround with the real ROCm headers; else stays future work |
 | 5 | Benchmarks: the float path (CH3) and paired `__half2` (CH6) on AMD | optional | the float path costs nothing, as on the A100 |
 | 6 | Both ROCm sides of 6.4 (the host full-type switch) | optional | the same results |
 
@@ -611,12 +611,42 @@ cases (host and device pass), each with the expected outcome:
 - expected error: reading after default construction; `__builtin_bit_cast` either way;
   `constexpr __half(1.5f)`.
 
+**Round 1: `hip_b4b_logs.20261201-124008` (login node, ROCm 6.4.3, AMD clang 19).**
+The premise fails. The probe's own helpers were rejected ("constexpr function never
+produces a constant expression"), so every case failed on them; the copied headers show
+why:
+- **No `constexpr` anywhere** in `amd_hip_fp16.h` or `amd_hip_bf16.h`. No ROCm constructor,
+  the raw ones included, can run in a constant expression. (The B4 table's "only
+  `__half(const __half_raw&)` … constexpr" was wrong.)
+- `__half(const __half_raw& x) : data{x.data} {}` initializes `data` (`_Float16`), not
+  `__x`. `__half_raw` is itself a union of `_Float16 data` and `unsigned short x`.
+- `__hip_bfloat16` has **no union**: its value is a `protected: unsigned short __x;`
+  (`amd_hip_bf16.h:269`). Its constructors aren't `constexpr` either (ROCm's own TODO,
+  SWDEV-452411, notes the double rounding of its `long long` path).
+
+**Revised technique, without ROCm's constructors:**
+- `__half`, write: a derived class whose `constexpr` constructor default-constructs the
+  base (`__half() = default`, allowed in a constant expression) and assigns `__x`. In C++20,
+  assigning a union member through a member access makes it the active member. The derived
+  object is then copied (sliced) to a `__half` by the implicit trivial copy constructor.
+- `__half`, read: the pointer to the protected member, as before (valid: `__x` is active).
+- `__hip_bfloat16`: no union, so `__builtin_bit_cast` both ways, as on CUDA.
+
+Checked here on a mock with exactly ROCm's definitions (no `constexpr`, raw constructor
+setting `data`, bf16 without a union; clang 13). Every read of a written `__half` (direct,
+copied, assigned, in a struct) is a constant expression, and bf16's bit casts are too;
+`__builtin_bit_cast` of a `__half` is still rejected ("bit_cast from a union type").
+
+**Round 2:** `hip_b4b_probe.sh` now tests this technique against the real headers: 18
+cases, including a wrapper-like class (built and copied at compile time) and the
+accessors at run time. Run it on the login node again: `bash hip_b4b_probe.sh`.
+
 Then:
 - **If the premises hold:** as B4b-CUDA/SYCL. `KOKKOS_IMPL_HALF_CONSTEXPR` and
   `KOKKOS_IMPL_HALF_IS_CONSTEXPR` on HIP; `KOKKOS_IMPL_HALF_SOFTWARE_PATH()` =
   `__builtin_is_constant_evaluated()`. The software conversions and the wrapper's
-  bit-pattern constructor use the raw constructor and the accessor on HIP instead of
-  `__builtin_bit_cast`. The HIP casts become `constexpr` with the software branch. Then
+  bit-pattern constructor use the derived-class writer and the member-pointer reader
+  for `__half` on HIP (bf16 keeps `__builtin_bit_cast`). The HIP casts become `constexpr` with the software branch. Then
   CH5 and B4c follow, and the B4a checks run on HIP.
 - **If not:** stays future work; the header copies show what blocks it (a raw constructor
   that is not `constexpr`, or that initializes `data`).
