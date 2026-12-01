@@ -32,7 +32,7 @@ paths are worth a run if both ROCm versions are installed.
 |---|---|---|---|
 | 1 | ~~Validate the committed work: the complex, half and numeric-trait tests on Serial and HIP~~ | done 2026-12-01 (job 6121905) | all pass. On the way: wrong `std::complex` references under clang's HIP `<complex>` (tests fixed), and an AMDGPU code-generation bug that loses −0 in `half(a * b)` (worked around, `FIXME_HIP`; bug report below) |
 | 2 | ~~Run the software/hardware rounding comparison on HIP too, then fix HIP's double rounding~~ | done 2026-12-01 (job 6122313) | confirmed: ROCm's conversions (and Kokkos's detours) round twice for `half_t(double)` and `bhalf_t` from `double`, `int`, 64-bit integers; Kokkos now rounds once |
-| 3 | The complete core test suite on HIP, Release; compare a failure with the base `a360acf37` | required; job ready 2026-12-01 (`FULL=ON`), to run | passes as on the base |
+| 3 | ~~The complete core test suite on HIP, Release; compare a failure with the base `a360acf37`~~ | done 2026-12-01 (jobs 6129090, 6129093): ctest 100% (58/58) on the branch and the base; only the branch's new tests differ | passes as on the base |
 | 4 | B4b-HIP: `constexpr` `half_t`/`bhalf_t` on HIP (with it CH5 and B4c on HIP) | optional, uncertain | try the workaround with the real ROCm headers; else stays future work |
 | 5 | Benchmarks: the float path (CH3) and paired `__half2` (CH6) on AMD | optional | the float path costs nothing, as on the A100 |
 | 6 | Both ROCm sides of 6.4 (the host full-type switch) | optional | the same results |
@@ -547,7 +547,29 @@ filtered runs report fewer tests, and its complex tests use the base's reference
 the ctest results are compared. The walltime is a guess (the Release build of every test
 executable takes longest); `RUN_TIMEOUT` bounds each test.
 
-What to look at:
+**Result: jobs 6129090 (branch, `7b6a7ca39`) and 6129093 (base `a360acf37`), 2026-12-01,
+Release, MI250X, ROCm 6.4.3. Task 3 done.**
+
+| | Branch | Base |
+|---|---|---|
+| build all | ok, 1 warning | ok, 1 warning (the same) |
+| ctest | **100%, 58 of 58** (320 s) | 100%, 58 of 58 (317 s) |
+| filtered: complex (Serial, HIP) | 28, 28 | 9, 9 |
+| filtered: numeric traits (Serial1, HIP) | 14 + 1 skip, 14 + 1 skip | 14, 14 |
+| filtered: half (`Default`) | 16 + 2 skip | 4 |
+| filtered: math (Serial1, HIP) | 27, 26 + 1 skip | 27, 26 + 1 skip |
+
+- The passing gtest counts per executable (48 executables with a gtest summary) are equal
+  on both, except where the branch adds tests: `Serial_SmokeTest` 128 vs 109 and
+  `HIP_SmokeTest` 130 vs 111 (the 19 new complex tests), and `Default` 78 vs 66 (the 12
+  new half tests that pass; 2 more skip). So nothing else changed. In particular, the
+  `FIXME_HIP` barrier in every device half conversion breaks no other test.
+- The one warning, on both: `failed to meet occupancy target given by
+  'amdgpu-waves-per-eu'` for a SIMD math kernel (`simd_device_math_ops_functor`), an AMD
+  compiler note unrelated to the branch.
+- Unlike the SYCL Debug run, no backend failures. Nothing goes under "Unrelated bugs".
+
+What to look at (as planned):
 - **Branch:** ctest 100%. Every executable, including `HIP`, `HIP_SmokeTest`, `Default`,
   `Serial*`, the `HIPInterOp*` and `HIPGraphAtomicLocks` tests.
 - **Base:** the same executables. A failure in both is pre-existing (record it under
