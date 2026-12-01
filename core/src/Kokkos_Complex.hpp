@@ -40,11 +40,10 @@ using complex_compute_t = std::conditional_t<is_half_type_v<T>, float, T>;
 // The constants the algorithms below use, as values of T. For the standard
 // floating-point types they are the constexpr numeric traits and <numbers>
 // constants. For half_t and bhalf_t the numeric traits are constexpr half
-// values on the std backend, CUDA and SYCL (B4c), bit patterns
-// (BitComparisonWrapper) on HIP, and <numbers> has no constants, so they are
-// converted from double (exactly rounded). On the std backend (B4a), CUDA
-// (B4b-CUDA) and SYCL (B4b-SYCL) these conversions are constexpr; on HIP they
-// run at run time (future work). The algorithms therefore hold them in const,
+// values on the std backend, CUDA, SYCL and HIP (B4c), and <numbers> has no
+// constants, so they are converted from double (exactly rounded). On the std
+// backend (B4a), CUDA (B4b-CUDA), SYCL (B4b-SYCL) and HIP (B4b-HIP) these
+// conversions are constexpr. The algorithms therefore hold them in const,
 // not constexpr, locals.
 #define KOKKOS_IMPL_COMPLEX_TRAIT_CONSTANT(NAME, TRAIT)          \
   template <class T>                                             \

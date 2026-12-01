@@ -33,7 +33,7 @@ paths are worth a run if both ROCm versions are installed.
 | 1 | ~~Validate the committed work: the complex, half and numeric-trait tests on Serial and HIP~~ | done 2026-12-01 (job 6121905) | all pass. On the way: wrong `std::complex` references under clang's HIP `<complex>` (tests fixed), and an AMDGPU code-generation bug that loses −0 in `half(a * b)` (worked around, `FIXME_HIP`; bug report below) |
 | 2 | ~~Run the software/hardware rounding comparison on HIP too, then fix HIP's double rounding~~ | done 2026-12-01 (job 6122313) | confirmed: ROCm's conversions (and Kokkos's detours) round twice for `half_t(double)` and `bhalf_t` from `double`, `int`, 64-bit integers; Kokkos now rounds once |
 | 3 | ~~The complete core test suite on HIP, Release; compare a failure with the base `a360acf37`~~ | done 2026-12-01 (jobs 6129090, 6129093): ctest 100% (58/58) on the branch and the base; only the branch's new tests differ | passes as on the base |
-| 4 | B4b-HIP: `constexpr` `half_t`/`bhalf_t` on HIP (with it CH5 and B4c on HIP) | optional, uncertain; round 1: ROCm's constructors aren't `constexpr`; round 2 (revised technique) ready | try the workaround with the real ROCm headers; else stays future work |
+| 4 | B4b-HIP: `constexpr` `half_t`/`bhalf_t` on HIP (with it CH5 and B4c on HIP) | optional, uncertain; round 2: premises hold (18/18); implemented 2026-12-01, to verify | try the workaround with the real ROCm headers; else stays future work |
 | 5 | Benchmarks: the float path (CH3) and paired `__half2` (CH6) on AMD | optional | the float path costs nothing, as on the A100 |
 | 6 | Both ROCm sides of 6.4 (the host full-type switch) | optional | the same results |
 
@@ -641,7 +641,56 @@ copied, assigned, in a struct) is a constant expression, and bf16's bit casts ar
 cases, including a wrapper-like class (built and copied at compile time) and the
 accessors at run time. Run it on the login node again: `bash hip_b4b_probe.sh`.
 
-Then:
+**Round 2: `hip_b4b_logs.20261201-124625`: all 18 cases as expected.** With ROCm 6.4.3's
+real headers (AMD clang 19, host and device pass):
+- ok: building a `__half` from bits with the derived-class writer at compile time;
+  reading it back directly, after a copy, after an assignment, inside a struct, and in a
+  wrapper-like class built and copied at compile time; bf16's `__builtin_bit_cast` both
+  ways; both accessors at run time.
+- error, for the intended reasons: reading a default-constructed `__half` ("read of
+  member '__x' of union with active member 'data'"); ROCm's constructors ("non-constexpr
+  constructor"); `__builtin_bit_cast` of `__half` either way ("bit_cast from/to a union
+  type").
+
+**Implemented 2026-12-01 (B4b-HIP), to verify on the MI250X:**
+- `HIP/Kokkos_HIP_Half_Impl_Type.hpp`: `Kokkos::Impl::hip_half_bits_access`, the writer
+  (`constexpr` constructor) and reader (member pointer) of `__half`'s bits.
+- `impl/Kokkos_Half_FloatingPointWrapper.hpp`:
+  - `KOKKOS_IMPL_HALF_CONSTEXPR` and `KOKKOS_IMPL_HALF_IS_CONSTEXPR` on HIP;
+    `KOKKOS_IMPL_HALF_SOFTWARE_PATH()` is `__builtin_is_constant_evaluated()`, as on CUDA.
+  - `Impl::half_impl_from_bits<T>(bits)` and `Impl::half_impl_bits(v)`:
+    `__builtin_bit_cast`, specialized for HIP's `__half` to the accessor. The software
+    conversions (`half_constexpr_from`/`_to`) and the wrapper's bit-pattern constructor
+    (B4c's traits) use them on every backend; elsewhere they are the same bit casts as
+    before.
+  - On HIP the default constructor builds +0 through the writer: value-initializing
+    `__half` would activate the union's `_Float16` member, whose bits can't be read at
+    compile time (e.g. `RealType()` in the complex code).
+- `HIP/Kokkos_HIP_Half_Conversion.hpp`: every cast is `constexpr`. Each non-identity cast
+  starts with the software branch (`if (KOKKOS_IMPL_HALF_SOFTWARE_PATH()) return
+  Impl::half_constexpr_from/_to…`); at run time they are unchanged. The `FIXME_HIP` `asm`
+  barrier in `cast_to_half(float)` comes after the branch, so it is never evaluated at
+  compile time (allowed in C++20).
+- Then by themselves: the B4a checks (`half_constexpr_checks`), CH5
+  (`test_half_complex_in_constant_expression`, `test_half_division_in_constant_expression`)
+  and B4c (`half_value_traits_are_constexpr_halves`; the traits become half values) are
+  compiled on HIP, as `static_assert`s. Comments that said HIP isn't `constexpr` are
+  updated.
+- Checked here: the shim (std backend) passes complex 26 and the half conversion tests;
+  nvcc compiles the half and complex test objects with 0 `warning #`. (The shim's
+  `numeric_traits_half_vs_std_numeric_limits` fails without these changes too: its fake
+  `<stdfloat>`.) HIP can't be compiled here.
+
+**Verify:** `sbatch run_hip_mi250x.sh` (Debug, the build is incremental). Expected:
+- the probe shows `HALF_IS_CONSTEXPR=1` in both passes;
+- every test file compiles, so the `static_assert`s of B4a, CH5 and B4c hold on HIP;
+- the same results as job 6122313: complex 28, numeric traits 14 + 1, half 16 + 2, math;
+- `half_constexpr_path_matches_runtime` compares the software path with HIP's conversions,
+  as before.
+
+If the build fails, the error shows which constant evaluation breaks.
+
+Then (as planned):
 - **If the premises hold:** as B4b-CUDA/SYCL. `KOKKOS_IMPL_HALF_CONSTEXPR` and
   `KOKKOS_IMPL_HALF_IS_CONSTEXPR` on HIP; `KOKKOS_IMPL_HALF_SOFTWARE_PATH()` =
   `__builtin_is_constant_evaluated()`. The software conversions and the wrapper's

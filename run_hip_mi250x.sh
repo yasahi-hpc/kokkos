@@ -157,7 +157,7 @@ EOF
     grep -q '^PROBE_' "$LOG_DIR/half_probe_$pass.out" ||
       { echo "    probe failed:"; grep -m5 error "$LOG_DIR/half_probe_$pass.out"; }
   done
-  echo "  (expected: NATIVE_HALF=1, NATIVE_BHALF=1, HALF_IS_CONSTEXPR=0, HALF_T_IS_FLOAT=false,"
+  echo "  (expected: NATIVE_HALF=1, NATIVE_BHALF=1, HALF_IS_CONSTEXPR=1 (B4b-HIP), HALF_T_IS_FLOAT=false,"
   echo "   BHALF_T_IS_FLOAT=false; HALF_FULL_TYPE=1 in the device pass, and in the host pass"
   echo "   only for HIP >= 6.4)"
 
