@@ -7,7 +7,7 @@
 #SBATCH --time=3:00:00
 #SBATCH --output=run_hip_mi250x.%j.out
 
-# Task 1 of hip-tests.md: validate the committed complex/half work on the HIP
+# Tasks 1-3 of hip-tests.md: validate the committed complex/half work on the HIP
 # backend, where half_t / bhalf_t wrap ROCm's __half / __hip_bfloat16, on an
 # MI250X (Kokkos_ARCH_AMD_GFX90A, one GCD).
 #
@@ -26,7 +26,14 @@
 #   ARCH         Kokkos_ARCH_<ARCH>   (default: AMD_GFX90A)
 #   CXX_FLAGS    CMAKE_CXX_FLAGS      (default: none, HIP clang's defaults)
 #   JOBS         build parallelism    (default: number of CPUs)
-#   RUN_TIMEOUT  seconds per test run (default: 1800)
+#   RUN_TIMEOUT  seconds per test run (default: 1800; per test executable with FULL)
+#   FULL         ON: also build every target and run every test with ctest
+#                (task 3; Release recommended, and more time:
+#                sbatch --time=6:00:00 --export=ALL,FULL=ON,BUILD_TYPE=Release,PROBES=OFF ...)
+#   PROBES       OFF: skip the diagnostic probes of tasks 1-2 (device IR, the
+#                sinh probe, the v_fma_mix reproducer, ROCm's conversions);
+#                each can also be set alone (SINH_IR, SINH_PROBE, FMA_MIX_REPRO,
+#                NATIVE_PROBE)
 # Output: also saved as hip_logs.<job id>/job.out, with the build and test logs.
 
 cd "${SLURM_SUBMIT_DIR:-$PWD}" || exit 2
@@ -39,6 +46,8 @@ ARCH=${ARCH:-AMD_GFX90A}
 CXX_FLAGS=${CXX_FLAGS:-}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 16)}
 RUN_TIMEOUT=${RUN_TIMEOUT:-1800}
+FULL=${FULL:-OFF}
+PROBES=${PROBES:-ON}
 JOBID=${SLURM_JOB_ID:-local.$(date +%Y%m%d-%H%M%S)}
 LOG_DIR=$KOKKOS_SRC/hip_logs.$JOBID
 
@@ -156,7 +165,7 @@ EOF
   # library call returns (sinh 0.75, +0) for 0.75 - 0i, while its half branch
   # written out keeps -0). Compile three functions for the device only, at
   # -O0, and print whom each calls. SINH_IR=OFF skips it.
-  if [ "${SINH_IR:-ON}" = ON ]; then
+  if [ "${SINH_IR:-$PROBES}" = ON ]; then
     echo "===== Device IR of sinh(complex<half_t>)"
     cat > "$LOG_DIR/sinh_ir.cpp" <<'EOF'
 #include <Kokkos_Core.hpp>
@@ -228,7 +237,7 @@ fi
 # inlined, through a noinline function, the packed return of complex<half_t>
 # alone, and cosh. Kokkos headers only (no Kokkos runtime), linked with
 # kokkoscore. SINH_PROBE=OFF skips it.
-if [ $rc = 0 ] && [ "${SINH_PROBE:-ON}" = ON ] && [ -f "$BUILD_DIR/core/src/libkokkoscore.a" ]; then
+if [ $rc = 0 ] && [ "${SINH_PROBE:-$PROBES}" = ON ] && [ -f "$BUILD_DIR/core/src/libkokkoscore.a" ]; then
   echo "===== Standalone run: sinh(complex<half_t>(0.75, -0)) on the device"
   cat > "$LOG_DIR/sinh_probe.cpp" <<'EOF'
 #include <Kokkos_Core.hpp>
@@ -306,7 +315,7 @@ fi
 # fptrunc(fmul(a, b)) into v_fma_mixlo_f16 a, b, 0, whose +0 addend turns a -0
 # product into +0. Compiled with plain hipcc -O3 for each ROCm given in
 # REPRO_ROCMS (default: this job's, and /opt/rocm if it differs).
-if [ "${FMA_MIX_REPRO:-ON}" = ON ]; then
+if [ "${FMA_MIX_REPRO:-$PROBES}" = ON ]; then
   echo "===== Minimal reproducer: fptrunc(a * b) to half with a * b = -0"
   cat > "$LOG_DIR/fma_mix_repro.hip" <<'EOF'
 #include <hip/hip_runtime.h>
@@ -369,7 +378,7 @@ fi
 # ROCm's own conversions that Kokkos used for half_t(double) and bhalf_t from
 # double and wide integers (hip-tests.md, task 2), on the host and the device,
 # without Kokkos: does each round once, to nearest even? NATIVE_PROBE=OFF skips.
-if [ "${NATIVE_PROBE:-ON}" = ON ]; then
+if [ "${NATIVE_PROBE:-$PROBES}" = ON ]; then
   echo "===== ROCm conversions (no Kokkos): rounding once?"
   cat > "$LOG_DIR/native_conv.hip" <<'EOF'
 #include <hip/hip_runtime.h>
@@ -451,17 +460,48 @@ run_test Default '*half*'
 run_test Serial1 '*mathematical_functions*'
 run_test HIP '*mathematical_functions*'
 
+# Task 3: every target, every test (ctest: one timeout per test executable, a
+# crash fails only that test). The ctest log and the failing tests' output are
+# kept in the log directory.
+if [ $rc = 0 ] && [ "$FULL" = ON ]; then
+  echo "===== Build all targets"
+  cmake --build "$BUILD_DIR" -j "$JOBS" > "$LOG_DIR/build_all.log" 2>&1
+  brc=$?
+  nwarn=$(grep -c 'warning:' "$LOG_DIR/build_all.log")
+  if [ $brc = 0 ]; then
+    record "build all" "ok ($nwarn warnings)"
+  else
+    record "build all" "FAILED (see $LOG_DIR/build_all.log)"
+    grep -m10 -E 'error' "$LOG_DIR/build_all.log"
+  fi
+  [ "$nwarn" -gt 0 ] && grep 'warning:' "$LOG_DIR/build_all.log" | sed 's/.*warning: //' | sort | uniq -c | sort -rn | head -10
+  echo "===== ctest (all tests, timeout $RUN_TIMEOUT s each)"
+  echo "  start $(date +%T)"
+  (cd "$BUILD_DIR" && ctest --timeout "$RUN_TIMEOUT" --output-on-failure \
+     --output-junit "$LOG_DIR/ctest.xml" > "$LOG_DIR/ctest.log" 2>&1)
+  crc=$?
+  echo "  end   $(date +%T), exit $crc"
+  grep -E 'tests passed|tests failed out of|Total Test time' "$LOG_DIR/ctest.log" | sed 's/^/  /'
+  sed -n '/The following tests FAILED/,$p' "$LOG_DIR/ctest.log" | sed 's/^/  /' | head -40
+  cp "$BUILD_DIR/Testing/Temporary/LastTest.log" "$LOG_DIR/ctest_LastTest.log" 2>/dev/null
+  # The failing gtest cases, per executable.
+  grep -E '^\[  FAILED  \] [A-Za-z_0-9]+\.[A-Za-z_0-9/]+ \(' "$LOG_DIR/ctest.log" | sed 's/ (.*//' | sort -u | sed 's/^/  /' | head -60
+  summary_line=$(grep -m1 -E 'tests passed' "$LOG_DIR/ctest.log")
+  record "ctest (all tests)" "$([ $crc = 0 ] && echo "ok: ${summary_line:-?}" || echo "FAILED: ${summary_line:-exit $crc} (see $LOG_DIR/ctest.log)")"
+fi
+
 echo "===== Space at the end"
 space
 echo "===== Summary"
 status=0
 for i in "${!STEP_NAMES[@]}"; do
   printf '  %-58s %s\n' "${STEP_NAMES[$i]}" "${STEP_RESULTS[$i]}"
-  case "${STEP_RESULTS[$i]}" in ok*|*tests*) ;; *) status=1 ;; esac
+  case "${STEP_RESULTS[$i]}" in FAILED*|NOT*) status=1 ;; ok*|*tests*) ;; *) status=1 ;; esac
 done
 echo "expected: complex/atomic 28 (Serial and HIP); numeric_traits 14 + 1 skipped;"
 echo "          half 18: 16 + 2 skipped (the std-only *_io_vs_std; *_constexpr_path_*"
 echo "          now run on HIP too); mathematical_functions: all pass;"
 echo "          ROCm conversions (no Kokkos): some round twice (what task 2 avoids)"
+[ "$FULL" = ON ] && echo "          FULL: ctest 100% (compare a failure with the base a360acf37, hip-tests.md task 3)"
 echo "logs: $LOG_DIR (job output: $LOG_DIR/job.out)"
 exit $status

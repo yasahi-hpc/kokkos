@@ -32,7 +32,7 @@ paths are worth a run if both ROCm versions are installed.
 |---|---|---|---|
 | 1 | ~~Validate the committed work: the complex, half and numeric-trait tests on Serial and HIP~~ | done 2026-12-01 (job 6121905) | all pass. On the way: wrong `std::complex` references under clang's HIP `<complex>` (tests fixed), and an AMDGPU code-generation bug that loses −0 in `half(a * b)` (worked around, `FIXME_HIP`; bug report below) |
 | 2 | ~~Run the software/hardware rounding comparison on HIP too, then fix HIP's double rounding~~ | done 2026-12-01 (job 6122313) | confirmed: ROCm's conversions (and Kokkos's detours) round twice for `half_t(double)` and `bhalf_t` from `double`, `int`, 64-bit integers; Kokkos now rounds once |
-| 3 | The complete core test suite on HIP, Release; compare a failure with the base `a360acf37` | required | passes as on the base |
+| 3 | The complete core test suite on HIP, Release; compare a failure with the base `a360acf37` | required; job ready 2026-12-01 (`FULL=ON`), to run | passes as on the base |
 | 4 | B4b-HIP: `constexpr` `half_t`/`bhalf_t` on HIP (with it CH5 and B4c on HIP) | optional, uncertain | try the workaround with the real ROCm headers; else stays future work |
 | 5 | Benchmarks: the float path (CH3) and paired `__half2` (CH6) on AMD | optional | the float path costs nothing, as on the A100 |
 | 6 | Both ROCm sides of 6.4 (the host full-type switch) | optional | the same results |
@@ -518,9 +518,43 @@ But its run-time comparison needs no `constexpr`:
 Every core test executable without a filter, on Serial and HIP, in **Release** (the SYCL
 Debug run was too large to link and hit unrelated backend bugs; see `sycl-tests.md`,
 "Unrelated bugs"). Expected: as the base `a360acf37` with the same settings, plus the
-branch's 49 new tests. Run the base too if anything fails; a failure in both is not the
-branch's. Keep the SYCL script's safeguards: line-buffered output, per-run timeouts,
-results written as they finish, and a disk-space check.
+branch's new tests. A failure in both is not the branch's.
+
+**Job (applied 2026-12-01):** `run_hip_mi250x.sh` with `FULL=ON` first runs the task-1
+filters, then builds every target (`cmake --build`, all test executables) and runs every
+test with `ctest`. Each test executable has the timeout `RUN_TIMEOUT` (default 1800 s),
+and a crash fails only that executable. The log directory keeps `build_all.log`,
+`ctest.log` (with `--output-on-failure`), `ctest.xml` (JUnit) and `ctest_LastTest.log`.
+`job.out` lists the failing executables and gtest cases, and the summary records ctest's
+"N% tests passed" line. `PROBES=OFF` skips the diagnostic probes of tasks 1-2, which the
+base doesn't need. The summary now counts a result starting with `FAILED` as a failure
+even if it mentions "tests" (it didn't before).
+
+Two jobs, which can run at the same time (separate build directories). On the MI250X
+machine, from the branch's checkout:
+
+```bash
+# the branch
+sbatch --time=6:00:00 --export=ALL,FULL=ON,BUILD_TYPE=Release,PROBES=OFF run_hip_mi250x.sh
+# the base, in a worktree next to it
+git worktree add ../kokkos-base a360acf37
+sbatch --time=6:00:00 --export=ALL,FULL=ON,BUILD_TYPE=Release,PROBES=OFF,KOKKOS_SRC=$PWD/../kokkos-base run_hip_mi250x.sh
+```
+
+The base's logs go to `../kokkos-base/hip_logs.<job id>/`, its build to
+`../kokkos-base/build_hip_gfx90a_release`. The base has none of the branch's tests, so its
+filtered runs report fewer tests, and its complex tests use the base's references. Only
+the ctest results are compared. The walltime is a guess (the Release build of every test
+executable takes longest); `RUN_TIMEOUT` bounds each test.
+
+What to look at:
+- **Branch:** ctest 100%. Every executable, including `HIP`, `HIP_SmokeTest`, `Default`,
+  `Serial*`, the `HIPInterOp*` and `HIPGraphAtomicLocks` tests.
+- **Base:** the same executables. A failure in both is pre-existing (record it under
+  "Unrelated bugs", as for SYCL); a failure only on the branch is ours.
+- The workaround (`FIXME_HIP`, an `asm` barrier in `cast_to_half(float)`) is in every
+  half conversion on the device. The full suite also checks that nothing else changed
+  through it.
 
 ## 4. B4b-HIP (optional)
 
