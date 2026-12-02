@@ -1,8 +1,8 @@
 # HIP backend: remaining tasks
 
-Status on 2026-11-28 of the tasks on the HIP backend, where `half_t` and `bhalf_t` wrap
-ROCm's `__half` and `__hip_bfloat16` (`HIP/Kokkos_HIP_Half_Impl_Type.hpp`). Nothing has
-been built or run with HIP yet. The plan's HIP notes are in `complex_half.md` §8.3 and in
+Status on 2026-12-02 of the tasks on the HIP backend, where `half_t` and `bhalf_t` wrap
+ROCm's `__half` and `__hip_bfloat16` (`HIP/Kokkos_HIP_Half_Impl_Type.hpp`). The plan's HIP
+notes are in `complex_half.md` §8.3 and in
 the B4 per-backend table. For the other backends see `cuda-tests.md`, `sycl-tests.md` and
 `c++23-tests.md`.
 
@@ -26,7 +26,29 @@ pass always, but on the host only for HIP ≥ 6.4 (`setup/Kokkos_Setup_HIP.hpp:5
 the host takes the float path below 6.4 and `__half`'s own operators from 6.4 on. Both
 paths are worth a run if both ROCm versions are installed.
 
-## Summary
+## Remaining tasks (summary, 2026-12-02)
+
+**Done and verified on the MI250X** (ROCm 6.4.3, gfx90a): tasks 1-4.
+- The complex, half, numeric-trait and math tests pass on Serial and HIP: job 6121905,
+  then 6131582.
+- HIP's conversions round once: job 6122313.
+- The full core suite passes in Release, as on the base: jobs 6129090, 6129093.
+- `constexpr` half (B4b-HIP), with CH5 and B4c: job 6131582.
+
+On the way, three fixes: the complex tests' `std::complex` references under clang's HIP
+`<complex>`; the AMDGPU `v_fma_mixlo_f16` sign bug, worked around with `FIXME_HIP`; and
+the double rounding of ROCm's conversions.
+
+| # | Task | Kind | Notes |
+|---|---|---|---|
+| R1 | **Full core suite again, after B4b-HIP** | recommended | Task 3's full run (`7b6a7ca39`) predates B4b-HIP (`ecefa06aa`), which changed every HIP cast and, on HIP, the wrapper's default constructor. Since then only the filtered tests ran (job 6131582). `sbatch --time=6:00:00 --export=ALL,FULL=ON,BUILD_TYPE=Release,PROBES=OFF run_hip_mi250x.sh`; expected ctest 100% (58/58), the per-executable counts of job 6129090. The base needs no rerun |
+| R2 | **File the AMDGPU bug report** | external | The draft is under "Bug report" below (`v_fma_mixlo_f16 a, b, 0` loses −0; ROCm 6.4.3 and 7.1.1). Submit to ROCm/llvm-project; then link the issue from the `FIXME_HIP` comment in `Kokkos_HIP_Half_Conversion.hpp` |
+| R3 | Remove the `FIXME_HIP` workaround once fixed | future, depends on R2 | The `asm` barrier in `cast_to_half(float)` and the HIP branch of `operator*=(float)`. Check with `fma_mix_repro.hip` (in the job) on the fixed ROCm first |
+| 5 | Benchmarks: the float path (CH3) and paired `__half2` (CH6) on AMD | optional | Port `ch3bench.cpp` (Kokkos only) and `ch6bench.cpp` (`__half2`; HIP has the same names). Expected: the float path costs nothing, as on the A100. Now also worth measuring: the cost of the `FIXME_HIP` barrier (one lost fusion per float-to-half conversion) |
+| 6 | Both ROCm sides of 6.4 (the host full-type switch) | optional | Below 6.4 the host takes the float path, from 6.4 `__half`'s operators. Only 6.4.3 (module) and 7.1.1 (`/opt/rocm`) are installed, both ≥ 6.4, so the < 6.4 side can't be run here. A 7.1.1 run of task 1 is possible (`ROCM_PATH=/opt/rocm`, with its own `hipcc`) |
+| — | Not testable here | future | Other AMD GPUs (gfx942 / MI300: the `v_fma_mix` bug may differ per target), a ROCm below 6.4, the HIP Debug full suite (not needed: Release passed, and Debug only adds `-g` to the device code, which stays at `-O3`) |
+
+## Summary (all tasks)
 
 | # | Task | Kind | Expected |
 |---|---|---|---|
