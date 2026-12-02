@@ -28,12 +28,14 @@ paths are worth a run if both ROCm versions are installed.
 
 ## Remaining tasks (summary, 2026-12-02)
 
-**Done and verified on the MI250X** (ROCm 6.4.3, gfx90a): tasks 1-4.
+**Done and verified on the MI250X** (ROCm 6.4.3, gfx90a): tasks 1-4 and R1.
 - The complex, half, numeric-trait and math tests pass on Serial and HIP: job 6121905,
   then 6131582.
 - HIP's conversions round once: job 6122313.
 - The full core suite passes in Release, as on the base: jobs 6129090, 6129093.
 - `constexpr` half (B4b-HIP), with CH5 and B4c: job 6131582.
+- After B4b-HIP, the full core suite again passes in Release, with the same per-executable
+  counts as before it: job 6140528 (R1).
 
 On the way, three fixes: the complex tests' `std::complex` references under clang's HIP
 `<complex>`; the AMDGPU `v_fma_mixlo_f16` sign bug, worked around with `FIXME_HIP`; and
@@ -41,7 +43,7 @@ the double rounding of ROCm's conversions.
 
 | # | Task | Kind | Notes |
 |---|---|---|---|
-| R1 | **Full core suite again, after B4b-HIP** | recommended | Task 3's full run (`7b6a7ca39`) predates B4b-HIP (`ecefa06aa`), which changed every HIP cast and, on HIP, the wrapper's default constructor. Since then only the filtered tests ran (job 6131582). Script: `sbatch run_hip_full_after_b4b.sh` (6 hours; runs `run_hip_mi250x.sh` with `FULL=ON`, `BUILD_TYPE=Release`, `PROBES=OFF`, then compares the passing gtest cases per executable with job 6129090's `ctest_LastTest.log`, `REF_LOGS`, into `compare_with_ref.txt`). Expected: ctest 100% (58/58) and 48 executables, 0 differ. The comparison was checked on the existing logs: branch vs base gives the 3 known differences, a log against itself 0. The base needs no rerun |
+| R1 | ~~**Full core suite again, after B4b-HIP**~~ | done 2026-12-02 (job 6140528) | `sbatch run_hip_full_after_b4b.sh` at `fb484ea95` (Release, `PROBES=OFF`): ctest 100% (58/58); `compare_with_ref.txt`: 48 executables, 0 differ from job 6129090. Probe `HALF_IS_CONSTEXPR=1` (6129090: 0) and `HALF_FULL_TYPE=1` in both passes; warnings as in 6129090 (6 occupancy notes in `HIP`, 1 in `build all`); filtered runs as job 6131582 |
 | R2 | **File the AMDGPU bug report** | external | The draft is under "Bug report" below (`v_fma_mixlo_f16 a, b, 0` loses −0; ROCm 6.4.3 and 7.1.1). Submit to ROCm/llvm-project; then link the issue from the `FIXME_HIP` comment in `Kokkos_HIP_Half_Conversion.hpp` |
 | R3 | Remove the `FIXME_HIP` workaround once fixed | future, depends on R2 | The `asm` barrier in `cast_to_half(float)` and the HIP branch of `operator*=(float)`. Check with `fma_mix_repro.hip` (in the job) on the fixed ROCm first |
 | 5 | Benchmarks: the float path (CH3) and paired `__half2` (CH6) on AMD | optional | Port `ch3bench.cpp` (Kokkos only) and `ch6bench.cpp` (`__half2`; HIP has the same names). Expected: the float path costs nothing, as on the A100. Now also worth measuring: the cost of the `FIXME_HIP` barrier (one lost fusion per float-to-half conversion) |
@@ -717,6 +719,15 @@ real headers (AMD clang 19, host and device pass):
 
 So `constexpr` `half_t` and `bhalf_t` now work on every backend with a native half type:
 the std backend (B4a), CUDA, SYCL and HIP (B4b).
+
+**Full suite after B4b-HIP (R1): job 6140528 (2026-12-02, `fb484ea95`, Release, MI250X,
+ROCm 6.4.3).** `run_hip_full_after_b4b.sh`.
+- ctest: 100% tests passed, 0 failed out of 58.
+- Per executable, the passing gtest cases equal job 6129090's (the full run before
+  B4b-HIP): 48 executables, 0 differ (`compare_with_ref.txt`).
+- The probe: `HALF_IS_CONSTEXPR=1` (job 6129090: 0) and `HALF_FULL_TYPE=1`, host and device.
+- Warnings as in job 6129090: 6 occupancy notes (`-Wpass-failed`) in `HIP`, 1 in `build all`
+  (`simd_device_math_ops_functor`). The filtered runs as job 6131582.
 
 Before this run, the expectations were:
 - the probe shows `HALF_IS_CONSTEXPR=1` in both passes;
