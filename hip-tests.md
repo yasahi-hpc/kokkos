@@ -41,7 +41,7 @@ the double rounding of ROCm's conversions.
 
 | # | Task | Kind | Notes |
 |---|---|---|---|
-| R1 | **Full core suite again, after B4b-HIP** | recommended | Task 3's full run (`7b6a7ca39`) predates B4b-HIP (`ecefa06aa`), which changed every HIP cast and, on HIP, the wrapper's default constructor. Since then only the filtered tests ran (job 6131582). `sbatch --time=6:00:00 --export=ALL,FULL=ON,BUILD_TYPE=Release,PROBES=OFF run_hip_mi250x.sh`; expected ctest 100% (58/58), the per-executable counts of job 6129090. The base needs no rerun |
+| R1 | **Full core suite again, after B4b-HIP** | recommended | Task 3's full run (`7b6a7ca39`) predates B4b-HIP (`ecefa06aa`), which changed every HIP cast and, on HIP, the wrapper's default constructor. Since then only the filtered tests ran (job 6131582). Script: `sbatch run_hip_full_after_b4b.sh` (6 hours; runs `run_hip_mi250x.sh` with `FULL=ON`, `BUILD_TYPE=Release`, `PROBES=OFF`, then compares the passing gtest cases per executable with job 6129090's `ctest_LastTest.log`, `REF_LOGS`, into `compare_with_ref.txt`). Expected: ctest 100% (58/58) and 48 executables, 0 differ. The comparison was checked on the existing logs: branch vs base gives the 3 known differences, a log against itself 0. The base needs no rerun |
 | R2 | **File the AMDGPU bug report** | external | The draft is under "Bug report" below (`v_fma_mixlo_f16 a, b, 0` loses −0; ROCm 6.4.3 and 7.1.1). Submit to ROCm/llvm-project; then link the issue from the `FIXME_HIP` comment in `Kokkos_HIP_Half_Conversion.hpp` |
 | R3 | Remove the `FIXME_HIP` workaround once fixed | future, depends on R2 | The `asm` barrier in `cast_to_half(float)` and the HIP branch of `operator*=(float)`. Check with `fma_mix_repro.hip` (in the job) on the fixed ROCm first |
 | 5 | Benchmarks: the float path (CH3) and paired `__half2` (CH6) on AMD | optional | Port `ch3bench.cpp` (Kokkos only) and `ch6bench.cpp` (`__half2`; HIP has the same names). Expected: the float path costs nothing, as on the A100. Now also worth measuring: the cost of the `FIXME_HIP` barrier (one lost fusion per float-to-half conversion) |
@@ -853,5 +853,6 @@ MI250X device only, in 8 cases, all `sinh(0.75 − 0i)` (jobs 6092394 to 6121523
 | `core/src/HIP/Kokkos_HIP_Half_Impl_Type.hpp`, `..._Conversion.hpp`, `..._MathematicalFunctions.hpp` | HIP's half types, casts and math |
 | `core/src/setup/Kokkos_Setup_HIP.hpp:52-59` | native half/bf16, the host full-type switch at HIP 6.4 |
 | `run_hip_mi250x.sh` | task 1 on the MI250X (Slurm) |
+| `run_hip_full_after_b4b.sh` | R1: the full suite after B4b-HIP, compared per executable with job 6129090 |
 | `run_sycl_aurora.sh` | the SYCL job script it follows |
 | `tmp/claude_builds/complex_a6/ch2probe.cpp`, `ch3bench.cpp`, `ch6bench.cpp` | CH2 probe, CH3/CH6 benchmarks |
