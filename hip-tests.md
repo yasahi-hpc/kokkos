@@ -33,7 +33,7 @@ paths are worth a run if both ROCm versions are installed.
 | 1 | ~~Validate the committed work: the complex, half and numeric-trait tests on Serial and HIP~~ | done 2026-12-01 (job 6121905) | all pass. On the way: wrong `std::complex` references under clang's HIP `<complex>` (tests fixed), and an AMDGPU code-generation bug that loses −0 in `half(a * b)` (worked around, `FIXME_HIP`; bug report below) |
 | 2 | ~~Run the software/hardware rounding comparison on HIP too, then fix HIP's double rounding~~ | done 2026-12-01 (job 6122313) | confirmed: ROCm's conversions (and Kokkos's detours) round twice for `half_t(double)` and `bhalf_t` from `double`, `int`, 64-bit integers; Kokkos now rounds once |
 | 3 | ~~The complete core test suite on HIP, Release; compare a failure with the base `a360acf37`~~ | done 2026-12-01 (jobs 6129090, 6129093): ctest 100% (58/58) on the branch and the base; only the branch's new tests differ | passes as on the base |
-| 4 | B4b-HIP: `constexpr` `half_t`/`bhalf_t` on HIP (with it CH5 and B4c on HIP) | optional, uncertain; round 2: premises hold (18/18); implemented 2026-12-01, to verify | try the workaround with the real ROCm headers; else stays future work |
+| 4 | ~~B4b-HIP: `constexpr` `half_t`/`bhalf_t` on HIP (with it CH5 and B4c on HIP)~~ | done 2026-12-02 (job 6131582) | premises probed with ROCm's headers (two rounds: the raw constructors aren't `constexpr`; a derived-class writer and a member-pointer reader work); implemented in `ecefa06aa`; B4a, CH5, B4c `static_assert`s hold on HIP; run-time results unchanged |
 | 5 | Benchmarks: the float path (CH3) and paired `__half2` (CH6) on AMD | optional | the float path costs nothing, as on the A100 |
 | 6 | Both ROCm sides of 6.4 (the host full-type switch) | optional | the same results |
 
@@ -681,7 +681,22 @@ real headers (AMD clang 19, host and device pass):
   `numeric_traits_half_vs_std_numeric_limits` fails without these changes too: its fake
   `<stdfloat>`.) HIP can't be compiled here.
 
-**Verify:** `sbatch run_hip_mi250x.sh` (Debug, the build is incremental). Expected:
+**Verified: job 6131582 (2026-12-02, `ecefa06aa`, Debug, MI250X, ROCm 6.4.3). Task 4 done.**
+- The probe shows `HALF_IS_CONSTEXPR=1` and `HALF_FULL_TYPE=1` in the host and the device
+  pass.
+- Every test executable builds (only the 4 usual occupancy notes in `HIP`). `cmake
+  --build` tracks the header changes, so the test files were recompiled: the `static_assert`s
+  of B4a (`half_constexpr_checks`), CH5 (`constexpr complex<half_t>`, including the
+  division) and B4c (`half_value_traits_are_constexpr_halves`) hold on HIP, in both passes.
+- The same results as job 6122313: complex 28 on Serial and HIP, numeric traits 14 + 1
+  skip, half 16 + 2 skip (`half_constexpr_path_matches_runtime` compares the software path
+  with HIP's conversions on the host and the device), math 27 and 26 + 1. The `sinh` probe
+  passes; the Kokkos-free reproducers still show ROCm's own problems (as expected).
+
+So `constexpr` `half_t` and `bhalf_t` now work on every backend with a native half type:
+the std backend (B4a), CUDA, SYCL and HIP (B4b).
+
+Before this run, the expectations were:
 - the probe shows `HALF_IS_CONSTEXPR=1` in both passes;
 - every test file compiles, so the `static_assert`s of B4a, CH5 and B4c hold on HIP;
 - the same results as job 6122313: complex 28, numeric traits 14 + 1, half 16 + 2, math;
@@ -807,7 +822,6 @@ MI250X device only, in 8 cases, all `sinh(0.75 − 0i)` (jobs 6092394 to 6121523
 
 ## Future work
 
-- B4b-HIP, if task 4's workaround fails (see there).
 - Report the double rounding to ROCm if their conversion functions are the cause (task 2).
 
 ## Files

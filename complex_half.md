@@ -1642,7 +1642,7 @@ results and return types statically, the absence of `conj`/`proj(half_t)` and of
 `promote_2<half_t, bhalf_t>`, and runs `norm`, `arg` (including `arg(-0) = pi`) and
 mixed `pow` on the host and in a kernel.
 
-**B4. `constexpr` half (H1, H2, H5, H13-H15, D6). — B4a, B4b-CUDA and B4c IMPLEMENTED (2026-11-24); B4b-SYCL IMPLEMENTED (2026-11-25, verified on Aurora, job 9127657); B4b-HIP FUTURE WORK.**
+**B4. `constexpr` half (H1, H2, H5, H13-H15, D6). — B4a, B4b-CUDA and B4c IMPLEMENTED (2026-11-24); B4b-SYCL IMPLEMENTED (2026-11-25, verified on Aurora, job 9127657); B4b-HIP IMPLEMENTED (2026-12-01, verified on the MI250X, job 6131582).**
 *B4a status (2026-11-24): implemented (`545a6aa5a`), verified on Aurora (job 9121273, see below).*
 - **Code:** `Kokkos_Half_FloatingPointWrapper.hpp` defines `KOKKOS_IMPL_HALF_CONSTEXPR`
   (`constexpr` when `KOKKOS_IMPL_HALF_TYPE_STANDARD_SUPPORT` or `..._BHALF_...` is
@@ -1884,7 +1884,7 @@ awaits a decision.* Reconciled with the source:
   - **B4b-SYCL:** half is trivial; bf16 reuses the CUDA path. Only compile-time tests are
     possible here. *Implemented 2026-11-25 (status above): the software path for both
     types, which also covers the host pass.*
-  - **B4b-HIP:** **future task.** It is unverifiable here, and it is better solved
+  - **B4b-HIP:** *done 2026-12-02 (see `hip-tests.md` §4): ROCm 6.4.3's headers have no `constexpr` at all (the table's "only the raw constructors" was wrong), so the bits are written through a derived class's `constexpr` constructor and read through a pointer to the protected union member (`Kokkos::Impl::hip_half_bits_access`); bf16 has no union and uses `__builtin_bit_cast`. Verified on the MI250X, job 6131582.* Originally: **future task.** It is unverifiable here, and it is better solved
     upstream: a `constexpr` bits accessor, or `constexpr` conversions in ROCm's
     `amd_hip_fp16.h`, would make it as easy as SYCL. Until then, keep the HIP path
     non-`constexpr`.
@@ -2267,7 +2267,7 @@ Trade-offs:
   `complex(const std::complex<RealType>&)`; the template replaces that one.
 - Prefer it to the half-only version if the D4 trait is in place.
 
-**CH5. `constexpr complex<half_t>` (needs B4a, and B4b for GPU backends). — std and CUDA parts IMPLEMENTED (2026-11-24); SYCL part with B4b-SYCL (2026-11-25, verified on Aurora, job 9127657); HIP FUTURE WORK, with B4b.** Enable
+**CH5. `constexpr complex<half_t>` (needs B4a, and B4b for GPU backends). — std and CUDA parts IMPLEMENTED (2026-11-24); SYCL part with B4b-SYCL (2026-11-25, verified on Aurora, job 9127657); HIP part with B4b-HIP (2026-12-02, verified on the MI250X, job 6131582).** Enable
 the `static_assert(... <half_t>())` lines in `TestComplex.hpp` under
 `KOKKOS_IMPL_HALF_TYPE_STANDARD_SUPPORT` (and for GPU backends once B4b exists). Keep the
 runtime twins elsewhere.
@@ -2862,7 +2862,7 @@ Record the ROCm version: it decides `KOKKOS_HALF_IS_FULL_TYPE_ON_ARCH` on the ho
 
 Summary of the HIP tasks: `hip-tests.md` (2026-11-28; an AMD GPU is available).
 
-*Future task:* **B4b-HIP.** It needs a way to read `__half` bits in constant evaluation
+~~*Future task:* **B4b-HIP.**~~ Done 2026-12-02 (`hip-tests.md` §4; job 6131582). It needed a way to read `__half` bits in constant evaluation
 (B4 table). First test the derived-class workaround with the real ROCm headers; the
 probe here used a mock with clang 17.
 
@@ -2908,7 +2908,7 @@ B4b-SYCL status).
 | ~~B4a: `constexpr` half, std backend~~ | done 2026-11-24 (`545a6aa5a`), verified on Aurora (job 9121273, four builds, `half_t` and `bhalf_t`); CUDA unchanged (A100 jobs 10415251, 10415253) | GCC ≥ 13 |
 | CH4: converting constructor from `std::complex<std::float16_t>` (D11) | **future work** (2026-11-24): `std::float16_t` needs C++23, Kokkos's minimum is C++20; pick up once C++23 is the minimum | GCC ≥ 13 |
 | ~~CH5: `constexpr complex<half_t>`, std part~~ | done 2026-11-24 (tests only), verified on Aurora (job 9121273) | GCC ≥ 13 |
-| B4b-HIP (and CH5 on HIP) | future work, needs a workaround | AMD GPU |
+| ~~B4b-HIP (and CH5 on HIP)~~ | done 2026-12-02, verified on the MI250X (job 6131582): `constexpr` half via a derived-class writer and a member-pointer reader of `__half`'s bits; B4a, CH5 and B4c `static_assert`s hold on HIP (`hip-tests.md` §4) | MI250X |
 | ~~B4b-SYCL (and CH5 on SYCL)~~ | done 2026-11-25, verified on Aurora (job 9127657: `*half*` 14 + 2 skip, complex 27 on Serial and SYCL, numeric traits 14 + 1 skip); found and fixed the device's double rounding of `double` → half/bf16 (`sycl-tests.md`) | Aurora |
 | Locale branch of `half_io` (a decimal comma through the stream's locale) | **future work** (decided 2026-11-23, not a priority); never run: no machine has `de_DE`/`fr_FR` UTF-8 locales | any machine with those locales, or a user-built one (`localedef`, `LOCPATH`) |
 | ~~**GNU dialect** `-std=gnu++23`, Kokkos's default for GCC~~ | done 2026-11-23, job 9117216: same probe values and test results as strict `-std=c++23`, with and without native half (§8.2) | Aurora |
