@@ -32,19 +32,7 @@ ccache -p | grep -E 'cache_dir|max_size'
 ## Workflow
 
 ### 1. Configure Out-of-Source with Ninja and ccache
-Baseline Serial-only sanity configure (works before `-DKokkos_ENABLE_TPU=ON` is wired):
-
-```bash
-export CCACHE_DIR="/content/drive/MyDrive/kokkos-dev/ccache"
-cmake -S /content/kokkos -B /content/kokkos/build -G Ninja \
-  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-  -DCMAKE_CXX_STANDARD=20 \
-  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-  -DKokkos_ENABLE_SERIAL=ON \
-  -DKokkos_ENABLE_TESTS=OFF
-```
-
-Iterative TPU backend configure (once `-DKokkos_ENABLE_TPU=ON` is registered in CMake):
+Iterative TPU backend configure (includes `core/unit_test` TPU targets; `algorithms/`, `containers/`, and `simd/` tests are guarded off while TPU is experimental):
 
 ```bash
 export CCACHE_DIR="/content/drive/MyDrive/kokkos-dev/ccache"
@@ -57,12 +45,30 @@ cmake -S /content/kokkos -B /content/kokkos/build -G Ninja \
   -DKokkos_ENABLE_TESTS=ON
 ```
 
-### 2. Build Targeted Artifacts Incrementally
-Prefer building only the target under test (`kokkoscore` or a specific test binary) to keep edit-compile loops fast:
+Baseline Serial-only regression configure (`-DKokkos_ENABLE_TPU=OFF` in a temporary directory):
 
 ```bash
 export CCACHE_DIR="/content/drive/MyDrive/kokkos-dev/ccache"
-cmake --build /content/kokkos/build --target kokkoscore -j"$(nproc)"
+cmake -S /content/kokkos -B /content/kokkos/build-serial -G Ninja \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_CXX_STANDARD=20 \
+  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+  -DKokkos_ENABLE_SERIAL=ON \
+  -DKokkos_ENABLE_TPU=OFF \
+  -DKokkos_ENABLE_TESTS=OFF
+```
+
+### 2. Build Targeted Artifacts Incrementally
+Prefer building only the target under test (`kokkoscore` or specific TPU test binaries) to keep edit-compile loops fast:
+
+```bash
+export CCACHE_DIR="/content/drive/MyDrive/kokkos-dev/ccache"
+cmake --build /content/kokkos/build --target \
+  kokkoscore \
+  Kokkos_CoreUnitTest_TPU_Init \
+  Kokkos_CoreUnitTest_TPU_Memory \
+  Kokkos_CoreUnitTest_TPU_StableHLO \
+  -j"$(nproc)"
 ```
 
 To list available test targets before building one:
@@ -72,10 +78,11 @@ cmake --build /content/kokkos/build --target help | grep -iE 'tpu|coreunittest|k
 ```
 
 ### 3. Run CTest Selectively
-Always run TPU tests serially (`-j1`) so two test processes do not contend for `/dev/vfio/0`:
+Check that `/dev/vfio/0` is free and always run TPU tests serially (`-j1`) so two test processes do not contend for `/dev/vfio/0`:
 
 ```bash
-ctest --test-dir /content/kokkos/build -R "TPU|CoreUnitTest_Serial" -j1 --output-on-failure
+fuser /dev/vfio/0 && echo "WARNING: TPU busy" || echo "TPU free"
+ctest --test-dir /content/kokkos/build -R "CoreUnitTest_TPU_" -j1 --output-on-failure -V
 ```
 
 ## Verification Commands
