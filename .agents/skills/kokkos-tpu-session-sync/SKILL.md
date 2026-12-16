@@ -32,17 +32,19 @@ If `/content/kokkos/.agents/memory-drive/ARCHITECTURE_LOG.md` is newer than `.ag
 diff -u .agents/memory/ARCHITECTURE_LOG.md .agents/memory-drive/ARCHITECTURE_LOG.md || true
 ```
 
-### 2. Checkpoint Memory & Mirror to Google Drive
-Before ending a session or switching tasks:
-1. Update `/content/kokkos/.agents/memory/ARCHITECTURE_LOG.md` with:
-   - **Decisions**: architectural choices, pinned PJRT/OpenXLA versions, CMake flags.
-   - **Completed**: concise bullet list of verified milestones and commands run.
-   - **Known Issues / Gotchas**: active blockers or workarounds.
-   - **Next Steps**: concrete actionable checkboxes for the next session.
-2. Back up memory files to Google Drive via the symlink (do **not** commit `.agents/memory-drive` itself):
-   ```bash
-   cp -v /content/kokkos/.agents/memory/*.md /content/kokkos/.agents/memory-drive/
-   ```
+### 2. Plan Reconciliation, Logs & Checkpoint Memory
+1. **Plan-vs-Code Ground Truth (from `AGENTS.md`)**: When a plan/skill and the source code differ, treat the source code as ground truth for what the system currently does, reconcile the discrepancy before moving forward, update the affected plan/skill, and report why it was modified.
+2. **Verification Logs**: Save concise, reviewable build/test verification logs under `.agents/logs/` (covered by `REUSE.toml`) so they can be committed and pushed alongside each task. Keep large raw dumps or scratch files in `/tmp` (never commit `/tmp` artifacts).
+3. **Checkpoint Memory & Mirror to Google Drive**: Before committing or ending a session:
+   - Update `/content/kokkos/.agents/memory/ARCHITECTURE_LOG.md` with:
+     - **Decisions**: architectural choices, pinned PJRT/OpenXLA versions, CMake flags, and plan-vs-code reconciliations.
+     - **Completed**: concise bullet list of verified milestones and log file references.
+     - **Known Issues / Gotchas**: active blockers or workarounds.
+     - **Next Steps**: concrete actionable checkboxes for the next session.
+   - Back up memory files to Google Drive via the symlink (do **not** commit `.agents/memory-drive` itself):
+     ```bash
+     cp -v /content/kokkos/.agents/memory/*.md /content/kokkos/.agents/memory-drive/
+     ```
 
 ### 3. Pre-Commit Hygiene & Safety Checks
 **CRITICAL**: `/content/kokkos/.agents/memory-drive` is an untracked machine-local symlink to `/content/drive/MyDrive/kokkos-dev/memory`. **Never** run `git add -A`, `git add .`, or `git add .agents/` blindly—it will stage `.agents/memory-drive`!
@@ -67,8 +69,8 @@ grep -qxF '.agents/memory-drive' /content/kokkos/.git/info/exclude || \
   echo '.agents/memory-drive' >> /content/kokkos/.git/info/exclude
 ```
 
-### 4. Stage, Commit, and Push to `tpu-dev`
-Only commit and push when verified and approved by the user:
+### 4. Stage, Commit (Small Reviewable Units), and Push to `tpu-dev`
+Keep each task and commit minimal and reviewable. Per `AGENTS.md`, always push to `origin/tpu-dev` after committing changes:
 
 ```bash
 cd /content/kokkos
