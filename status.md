@@ -35,7 +35,7 @@
   - Dynamic loading of `libtpu.so` (`TPU_LIBRARY_PATH` -> `LIBTPU_PATH` -> `/usr/local/lib/python*/{dist,site}-packages/libtpu/libtpu.so` -> `libtpu.so`) with process-wide handle retention and one-time `PJRT_Plugin_Initialize`.
   - `PJRT_Client` lifecycle (`PJRT_Client_Create` / `PJRT_Client_Destroy`), platform/device metadata queries, and addressable device selection.
   - Mutex-protected HBM allocation registry mapping synthetic 256B-aligned device addresses (`0x100000000000+`) to `U8[size]` `PJRT_Buffer*` handles on TPU HBM plus an optional on-device resident typed `PJRT_Buffer*` slice (`TypedResidentBuffer` with lazy `raw_dirty` sync), supporting `SharedAllocationHeader` offset arithmetic, subviews, `BadAlloc`-compatible `nullptr` returns on oversized/failed allocations, direct typed `H2D`/`D2H` fast paths, zero-roundtrip chained/in-place StableHLO execution, and transfer/residency counters (`host_to_device_transfer_count`, `device_to_host_transfer_count`, `typed_resident_hit_count`, `live_pjrt_buffer_count`).
-  - Per-instance `PJRT_LoadedExecutable*` compilation cache (using minimal 6-byte serialized `xla::CompileOptionsProto` `{0x1a, 0x04, 0x20, 0x01, 0x28, 0x01}` for `num_replicas=1, num_partitions=1`), with deterministic destruction of all buffers and executables before `PJRT_Client_Destroy`.
+  - Bounded LRU `PJRT_LoadedExecutable*` compilation cache (default capacity `256`, configurable via `executable_cache_capacity()` / `set_executable_cache_capacity()` / `executable_eviction_count()` / `clear_executable_cache()`, draining all active instances before calling `PJRT_LoadedExecutable_Destroy` on evicted/cleared handles, using minimal 6-byte serialized `xla::CompileOptionsProto` `{0x1a, 0x04, 0x20, 0x01, 0x28, 0x01}` for `num_replicas=1, num_partitions=1`, with Kokkos Tools `pushRegion`/`popRegion` profiling guards around `PJRT_Client_Compile`), and deterministic destruction of all buffers and executables before `PJRT_Client_Destroy`.
   - Per-instance pending async `PJRT_Event*` queue (`m_pending_events`) with deferred reclamation of temporary input and retired output `PJRT_Buffer*` handles, drained per-instance by `TPU::fence()` / `~TPUInternal()`, and across all active instances by `TPU::impl_static_fence()` and host-sync transfers (`DeepCopy`/`ZeroMemset`/`deallocate`).
 - `Kokkos_TPU_Error.hpp`: Internal helpers for `PJRT_Error*` formatting/destruction (`KOKKOS_IMPL_TPU_PJRT_SAFE_CALL`), `PJRT_Event*` await+destroy (`KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT`), and `PJRT_Buffer_Delete` + `PJRT_Buffer_Destroy`.
 - `Kokkos_TPU_Space.hpp` / `Kokkos_TPU_Space.cpp` & `Kokkos_TPU_SharedAllocationRecord.cpp`: `Kokkos::Experimental::TPUSpace` (`HostInaccessibleSharedAllocationRecordCommon<TPUSpace>`, `MemorySpaceAccess` traits, Kokkos Tools allocation profiling hooks).
@@ -48,7 +48,7 @@
 - `Kokkos_TPU_Team.hpp`: `Kokkos::Experimental::Impl::TPUTeamMember` (satisfying the full `Kokkos::TeamHandle` concept) and `Kokkos::Impl::TeamPolicyInternal<Experimental::TPU, Properties...>` (semiregular, occupancy/hint-preserving, with explicit runtime-exception guards on `ParallelFor`/`ParallelReduce` over `TeamPolicy`).
 - `Kokkos_TPU_ParallelReduce_Range.hpp`: `Kokkos::Impl::ParallelReduce<CombinedFunctorReducerType, RangePolicy<...>, TPU>` supporting `Sum`/`Prod`/`Max`/`Min`/`MinMax`/`MinLoc`/`MaxLoc` (with deterministic lowest-index tie-breaking), `WorkTag`, sub-ranges, empty-range identity initialization, host scalars, and async rank-0 `TPUSpace` View outputs.
 - `Kokkos_TPU_ParallelScan_Range.hpp`: `Kokkos::Impl::ParallelScan` and `Kokkos::Impl::ParallelScanWithTotal` for `RangePolicy<..., TPU>`, tracing Kokkos's 2-pass (`final_pass=false`/`true`) inclusive, exclusive, and in-place scan idioms to Hillis-Steele StableHLO prefix scans (`f32`/`f64`/`bf16`/`i32`/`ui32`/`i64`/`ui64`, `WorkTag`, sub-ranges, host scalars, and async rank-0 `TPUSpace` View totals).
-- `Kokkos_TPU_MatMul.hpp`: Native TPU MXU `Kokkos::Experimental::tpu_matmul` (2D GEMM `C = A @ B`) and `Kokkos::Experimental::tpu_matvec` (`y = A @ x`) via `stablehlo.dot_general` supporting `LayoutRight`/`LayoutLeft` and mixed-precision `BF16 x BF16 -> F32` with 0 D2H transfers.
+- `Kokkos_TPU_MatMul.hpp`: Native TPU MXU `Kokkos::Experimental::tpu_matmul` (2D GEMM `C = A @ B`) and `Kokkos::Experimental::tpu_matvec` (`y = A @ x`) via `stablehlo.dot_general` supporting `LayoutRight`/`LayoutLeft` and mixed-precision `BF16 x BF16 -> F32` with 0 D2H transfers and Kokkos Tools `pushRegion`/`popRegion` instrumentation.
 - `Kokkos_TPU_StableHLO.hpp` / `Kokkos_TPU_StableHLO.cpp`: `TPUDtype` (`PRED`, `U8`, `BF16`, `S32`, `U32`, `S64`, `U64`, `F32`, `F64`), trivially copyable 2-byte `tpu_bfloat16_t`, `TPUTensorArg`, and `Kokkos::Experimental::tpu_execute_stablehlo(...)`.
 
 ### 1.4 Unit Tests, Skills, and Logs
@@ -63,6 +63,7 @@
   - `Kokkos_CoreUnitTest_TPU_ParallelScan` (`core/unit_test/tpu/TestTPU_ParallelScan.cpp`)
   - `Kokkos_CoreUnitTest_TPU_MDRange` (`core/unit_test/tpu/TestTPU_MDRange.cpp`)
   - `Kokkos_CoreUnitTest_TPU_MathAndTypes` (`core/unit_test/tpu/TestTPU_MathAndTypes.cpp`)
+  - `Kokkos_CoreUnitTest_TPU_ToolsAndCache` (`core/unit_test/tpu/TestTPU_ToolsAndCache.cpp`)
   - `Kokkos_CoreUnitTest_TPU_Core` (13 whitelisted upstream Kokkos core suites: `CommonPolicyConstructors`, `Concepts`, `DeepCopy_SameArgument`, `FunctorAnalysis`, `HostSharedPtr`, `MDSpanConversion`, `ReducerCTADs`, `SharedAlloc`, `Timer`, `ViewBadAlloc`, `ViewCtorDimMatch`, `ViewCtorProp`, `ViewHooks`)
 - Updated all 5 skills under `.agents/skills/` and memory log `.agents/memory/ARCHITECTURE_LOG.md` (mirrored to Google Drive).
 
@@ -90,6 +91,8 @@
 | 16. ND `MDRangePolicy` For & Reduce (Step 8b) | `Kokkos_CoreUnitTest_TPU_MDRange` (4 tests: 2D 5-point halo stencil via `dynamic_update_slice`, 1D-into-2D outer product + `LayoutLeft` + transpose kernel, 3D `WorkTag` `i32` `parallel_for`, 2D `Sum`/`Max`/`Min` + empty identity + async 0-D2H chain) + full 10-suite run & repeat teardown | 10/10 suites (58 active GTests Passed, 4 debug-only skips); 0 D2H on resident 2D chain, 0 leaks, clean `/dev/vfio/0` teardown | `.agents/logs/16_tpu_mdrange_test.log` |
 | 17. `BF16`/`U32`/`U64`/Predicates/Math (Step 9a) | `Kokkos_CoreUnitTest_TPU_MathAndTypes` (4 tests: `tpu_bfloat16_t` fill/for/cast/mixed-precision reduce/copy, `uint32_t`/`uint64_t` unsigned compare/max/scan, `compare`/`&&`/`||`/`!`/`tpu_select`, `sin`/`cos`/`tanh`/`pow`/`rsqrt`/`floor`/`ceil`/`clamp`) + intra-kernel read-after-write SSA forwarding | 11/11 suites (62 active GTests Passed, 4 debug-only skips); repeat teardown Passed | `.agents/logs/17_tpu_math_and_types_test.log` |
 | 18. `MinMax`/`MinLoc`/`MaxLoc` & MXU `dot_general` (Step 9b) | `Kokkos_CoreUnitTest_TPU_ParallelReduce` (+`minmax_minloc_maxloc_reducers` with tie-breaking & sub-range) + `Kokkos_CoreUnitTest_TPU_MathAndTypes` (+`matmul_and_matvec_f32_bf16_mxu_and_layouts` including `BF16 x BF16 -> F32` MXU GEMM & 0-D2H `matmul -> reduce`) + full 11-suite run & repeat teardown | 11/11 suites (64 active GTests Passed, 4 debug-only skips); 0 D2H on resident `matmul -> reduce`, 0 leaks, clean `/dev/vfio/0` teardown | `.agents/logs/18_tpu_reducers_and_matmul_test.log` |
+| 19. Bounded LRU Cache & Kokkos Tools (Step 10a) | `Kokkos_CoreUnitTest_TPU_ToolsAndCache` (3 tests: LRU executable eviction/hit/clear with safe async drain, balanced Kokkos Tools callbacks across alloc/dealloc/deep_copy/fence/parallel_for/reduce/scan/matmul/compile, device/config queries) + full 12-suite run & repeat teardown | 12/12 suites (67 active GTests Passed, 4 debug-only skips); LRU eviction/hit/clear & all Kokkos Tools callbacks verified, 0 leaks, clean `/dev/vfio/0` teardown | `.agents/logs/19_tpu_tools_and_cache_test.log` |
+| 20. Regression Sweep & Audits (Step 10b) | SPDX header audit + `pjrt_c_api.h` private isolation audit + `-DKokkos_ENABLE_TPU=OFF -DKokkos_ENABLE_SERIAL=ON -DKokkos_ENABLE_TESTS=ON` build & CTest (`Kokkos_CoreUnitTest_Serial1`, `Kokkos_CoreUnitTest_Serial2`, `Kokkos_CoreUnitTest_Default`) | 0 missing SPDX headers; `pjrt_c_api.h` strictly private to `core/src/TPU/*.cpp`; 3/3 Serial core suites Passed (13.08s wall) | `.agents/logs/20_tpu_regression_and_audit.log` |
 
 ### Planned Next Steps (Roadmap)
 1. **Completed (`10938fd8a`):** On-device typed `PJRT_Buffer*` residency eliminating host round-trips across chained, repeated, and in-place StableHLO executions.
@@ -101,7 +104,7 @@
 7. **Completed (`05800be58`):** Implemented native `ParallelScan` and `ParallelScanWithTotal` (`Kokkos_TPU_ParallelScan_Range.hpp`, Hillis-Steele StableHLO prefix scan, 2-arg generic lambda + 3-arg host/async-device-View totals, `CoreUnitTest_TPU_ParallelScan`).
 8. **Completed (`b13d7ac0e`, `cb60a4c39`):** Implemented native `ViewCopy` (zero-D2H StableHLO `transpose`/`convert` + strided fallback), fixed ND `PJRT_Buffer_ToHostBuffer` C-order `host_layout`, and generalized `Kokkos_TPU_Trace.hpp` + `Kokkos_TPU_MDRangePolicy.hpp` for rank 2..4 `MDRangePolicy` `ParallelFor` and `ParallelReduce` (`CoreUnitTest_TPU_MDRange`).
 9. **Completed (`51c7e1da1`, `1f760a12d`):** Added `BF16` (`tpu_bfloat16_t`), `U32`, `U64`, `PRED` dtypes, branchless `compare`/`select`, math ops (`sin`/`cos`/`tanh`/`rsqrt`/`floor`/`ceil`/`pow`/`clamp`), intra-kernel read-after-write SSA forwarding, `MinMax`/`MinLoc`/`MaxLoc` reducers, and MXU `tpu_matmul`/`tpu_matvec` (`stablehlo.dot_general`).
-10. **Step 10:** Kokkos Tools profiling hooks, bounded executable cache eviction, multi-device / SPMD readiness, and full `-DKokkos_ENABLE_TPU=OFF` Serial regression sweep.
+10. **Completed (`132c3fec7` + Step 10b):** Implemented bounded LRU executable cache eviction with safe async drain (`executable_cache_capacity`, `set_executable_cache_capacity`, `executable_eviction_count`, `clear_executable_cache`), added Kokkos Tools `pushRegion`/`popRegion` profiling hooks around `PJRT_Client_Compile` and `tpu_matmul`/`tpu_matvec`, added `CoreUnitTest_TPU_ToolsAndCache` (12/12 TPU suites, 67 active GTests passed), audited SPDX headers and `pjrt_c_api.h` private isolation, and passed full `-DKokkos_ENABLE_TPU=OFF` Serial-only regression (`Serial1`, `Serial2`, `Default` 3/3 passed).
 
 ### Key Commits on `tpu-dev`
 - `1c173a2e8`: Vendor OpenXLA `pjrt_c_api.h` (ABI `0.116`) and verify C++20 `dlopen`
@@ -123,6 +126,7 @@
 - `cb60a4c39`: Implement ND `MDRangePolicy` StableHLO tracing for `ParallelFor` and `ParallelReduce` (`CoreUnitTest_TPU_MDRange`)
 - `51c7e1da1`: Add `BF16`/`U32`/`U64`/`PRED` dtypes, `compare`/`select`, math ops, and read-after-write SSA forwarding (`CoreUnitTest_TPU_MathAndTypes`)
 - `1f760a12d`: Add `MinMax`/`MinLoc`/`MaxLoc` reducers and MXU `tpu_matmul`/`tpu_matvec` (`stablehlo.dot_general`)
+- `132c3fec7`: Add bounded LRU executable cache, Kokkos Tools profiling hooks, and `CoreUnitTest_TPU_ToolsAndCache`
 
 ---
 
@@ -185,6 +189,7 @@ cmake --build /content/kokkos/build --target \
   Kokkos_CoreUnitTest_TPU_ParallelScan \
   Kokkos_CoreUnitTest_TPU_MDRange \
   Kokkos_CoreUnitTest_TPU_MathAndTypes \
+  Kokkos_CoreUnitTest_TPU_ToolsAndCache \
   Kokkos_CoreUnitTest_TPU_Core \
   -j"$(nproc)"
 ```
@@ -204,7 +209,15 @@ cmake -S /content/kokkos -B /content/kokkos/build-serial -G Ninja \
   -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
   -DKokkos_ENABLE_SERIAL=ON \
   -DKokkos_ENABLE_TPU=OFF \
-  -DKokkos_ENABLE_TESTS=OFF
-cmake --build /content/kokkos/build-serial --target kokkoscore -j"$(nproc)"
+  -DKokkos_ENABLE_TESTS=ON
+cmake --build /content/kokkos/build-serial --target \
+  kokkoscore \
+  Kokkos_CoreUnitTest_Serial1 \
+  Kokkos_CoreUnitTest_Serial2 \
+  Kokkos_CoreUnitTest_Default \
+  -j"$(nproc)"
+ctest --test-dir /content/kokkos/build-serial \
+  -R "^Kokkos_CoreUnitTest_(Serial1|Serial2|Default)$" \
+  -j"$(nproc)" --output-on-failure
 rm -rf /content/kokkos/build-serial
 ```

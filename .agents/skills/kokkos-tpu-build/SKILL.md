@@ -75,6 +75,7 @@ cmake --build /content/kokkos/build --target \
   Kokkos_CoreUnitTest_TPU_ParallelScan \
   Kokkos_CoreUnitTest_TPU_MDRange \
   Kokkos_CoreUnitTest_TPU_MathAndTypes \
+  Kokkos_CoreUnitTest_TPU_ToolsAndCache \
   Kokkos_CoreUnitTest_TPU_Core \
   -j"$(nproc)"
 ```
