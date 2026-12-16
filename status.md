@@ -86,8 +86,11 @@
 3. **Completed (`bbee25806`):** Multi-instance execution spaces (`TPURuntime` vs per-instance `TPUInternal`, `Kokkos::Experimental::partition_space`, independent `fence()` queues, `CoreUnitTest_TPU_PartitionSpace`).
 4. **Completed (`f0096a5e2`, `9c5742c7f`):** Pure-C++20 StableHLO tracing engine (`Kokkos_TPU_Trace.hpp`), `ParallelFor<RangePolicy, TPU>`, and `ParallelReduce<RangePolicy, TPU>` (`Sum`/`Prod`/`Max`/`Min`, `WorkTag`, sub-ranges, async device-View reductions).
 5. **Completed (`1b397c4dd`, `b7c1adf06`):** Enabled whitelisted upstream `CoreUnitTest_TPU_Core`, added `Kokkos_TPU_MDRangePolicy.hpp`, fixed `TPUSpace` `BadAlloc` error handling, and implemented native TPU `ViewFill` for `Kokkos::deep_copy(view, scalar)`.
-6. **Completed (Step 6):** Implemented `Kokkos_TPU_Team.hpp` (`TPUTeamMember` + `TeamPolicyInternal<TPU>`) and expanded `CoreUnitTest_TPU_Core` to 13 upstream suites (`CommonPolicyConstructors`, `Concepts`, `FunctorAnalysis`, `MDSpanConversion`, `SharedAlloc`, `ViewHooks`).
-7. **Remaining Extensions:** Native `ParallelScan<RangePolicy, TPU>`, ND `MDRangePolicy` tracing and `ViewCopy` (strided/layout-transposed `deep_copy`), richer tracing dtypes/ops (`bfloat16`, `compare`/`select`, `MinMax`/`MinLoc`/`MaxLoc`), Kokkos Tools profiling hooks, bounded executable cache eviction, and multi-device / SPMD readiness.
+6. **Completed (`81510238a`):** Implemented `Kokkos_TPU_Team.hpp` (`TPUTeamMember` + `TeamPolicyInternal<TPU>`) and expanded `CoreUnitTest_TPU_Core` to 13 upstream suites (`CommonPolicyConstructors`, `Concepts`, `FunctorAnalysis`, `MDSpanConversion`, `SharedAlloc`, `ViewHooks`).
+7. **Step 7:** Native `ParallelScan<RangePolicy, TPU>` (inclusive/exclusive prefix sums via StableHLO + `CoreUnitTest_TPU_ParallelScan`).
+8. **Step 8:** ND `MDRangePolicy` tracing and non-contiguous `ViewCopy` / `ViewFill` (`LayoutLeft` <-> `LayoutRight` transpose & strided subviews).
+9. **Step 9:** Richer tracing dtypes & ops (`bfloat16`, unsigned ints, `compare`/`select`, trig/math ops, `MinMax`/`MinLoc`/`MaxLoc` reducers, `dot_general`).
+10. **Step 10:** Kokkos Tools profiling hooks, bounded executable cache eviction, multi-device / SPMD readiness, and full `-DKokkos_ENABLE_TPU=OFF` Serial regression sweep.
 
 ### Key Commits on `tpu-dev`
 - `1c173a2e8`: Vendor OpenXLA `pjrt_c_api.h` (ABI `0.116`) and verify C++20 `dlopen`
@@ -103,6 +106,7 @@
 - `9c5742c7f`: Implement `ParallelReduce<RangePolicy, TPU>` and reducers
 - `1b397c4dd`: Enable whitelisted upstream `CoreUnitTest_TPU_Core` and fix `TPUSpace` `BadAlloc`
 - `b7c1adf06`: Implement native TPU `ViewFill` for scalar `Kokkos::deep_copy(view, scalar)` and verify on TPU `v5e-1`
+- `81510238a`: Add `TeamPolicyInternal<TPU>` contract and expand `CoreUnitTest_TPU_Core` to 13 upstream suites
 
 ---
 
