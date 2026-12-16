@@ -55,6 +55,64 @@ struct TPUDtypeTraits<int64_t> {
   static constexpr const char* mlir_type = "i64";
 };
 
+enum class TPUReduceOp {
+  Add,
+  Multiply,
+  Maximum,
+  Minimum,
+};
+
+inline const char* tpu_reduce_op_name(TPUReduceOp op) {
+  switch (op) {
+    case TPUReduceOp::Add: return "add";
+    case TPUReduceOp::Multiply: return "multiply";
+    case TPUReduceOp::Maximum: return "maximum";
+    case TPUReduceOp::Minimum: return "minimum";
+  }
+  return "add";
+}
+
+inline std::string tpu_reduce_init_literal(TPUDtype dtype, TPUReduceOp op) {
+  switch (dtype) {
+    case TPUDtype::F32:
+      switch (op) {
+        case TPUReduceOp::Add: return "0.000000e+00";
+        case TPUReduceOp::Multiply: return "1.000000e+00";
+        case TPUReduceOp::Maximum: return "0xFF800000";
+        case TPUReduceOp::Minimum: return "0x7F800000";
+      }
+      break;
+    case TPUDtype::F64:
+      switch (op) {
+        case TPUReduceOp::Add: return "0.000000e+00";
+        case TPUReduceOp::Multiply: return "1.000000e+00";
+        case TPUReduceOp::Maximum: return "0xFFF0000000000000";
+        case TPUReduceOp::Minimum: return "0x7FF0000000000000";
+      }
+      break;
+    case TPUDtype::S32:
+      switch (op) {
+        case TPUReduceOp::Add: return "0";
+        case TPUReduceOp::Multiply: return "1";
+        case TPUReduceOp::Maximum: return "-2147483648";
+        case TPUReduceOp::Minimum: return "2147483647";
+      }
+      break;
+    case TPUDtype::S64:
+      switch (op) {
+        case TPUReduceOp::Add: return "0";
+        case TPUReduceOp::Multiply: return "1";
+        case TPUReduceOp::Maximum: return "-9223372036854775808";
+        case TPUReduceOp::Minimum: return "9223372036854775807";
+      }
+      break;
+    default: break;
+  }
+  Kokkos::Impl::throw_runtime_exception(
+      "Kokkos::Experimental::TPU trace: unsupported reduction dtype");
+  return "0";
+}
+
 class TPUTraceBuilder {
  public:
   TPUTraceBuilder(int64_t begin, int64_t end)
@@ -232,6 +290,21 @@ class TPUTraceBuilder {
     m_outputs.push_back(TPUTensorArg{ptr, dtype, {}, is_host});
     m_output_types.push_back(scalar_type(elem_type));
     m_output_ssas.push_back(ssa);
+  }
+
+  std::string emit_reduce(std::string const& input_ssa, TPUDtype dtype,
+                          const char* elem_type, TPUReduceOp op) {
+    const std::string init_ssa = next_ssa();
+    const std::string sc_ty    = scalar_type(elem_type);
+    const std::string in_ty    = tensor_type(m_len, elem_type);
+    emit_line(init_ssa + " = stablehlo.constant dense<" +
+              tpu_reduce_init_literal(dtype, op) + "> : " + sc_ty);
+    const std::string out_ssa = next_ssa();
+    emit_line(out_ssa + " = stablehlo.reduce(" + input_ssa +
+              " init: " + init_ssa + ") applies stablehlo." +
+              tpu_reduce_op_name(op) + " across dimensions = [0] : (" + in_ty +
+              ", " + sc_ty + ") -> " + sc_ty);
+    return out_ssa;
   }
 
   bool has_outputs() const noexcept { return !m_outputs.empty(); }
@@ -540,6 +613,85 @@ TPUExpr<T> operator/(TPUViewElementProxy<T> const& a, S s) {
   return a.read_expr() / s;
 }
 
+template <class T>
+class TPUTraceAccum {
+ public:
+  using value_type = T;
+
+  TPUTraceAccum(TPUTraceBuilder* builder, TPUReduceOp default_op)
+      : m_builder(builder), m_op(default_op) {}
+
+  TPUTraceBuilder* builder() const noexcept { return m_builder; }
+  TPUReduceOp reduce_op() const noexcept { return m_op; }
+  bool has_value() const noexcept { return m_has_value; }
+  std::string const& ssa() const noexcept { return m_ssa; }
+
+  TPUTraceAccum& operator=(TPUExpr<T> const& expr) {
+    m_ssa       = expr.ssa();
+    m_has_value = true;
+    return *this;
+  }
+  TPUTraceAccum& operator=(TPUViewElementProxy<T> const& proxy) {
+    return (*this = proxy.read_expr());
+  }
+  template <class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+  TPUTraceAccum& operator=(S scalar) {
+    m_ssa       = m_builder->add_scalar_broadcast(static_cast<T>(scalar));
+    m_has_value = true;
+    return *this;
+  }
+
+  TPUTraceAccum& operator+=(TPUExpr<T> const& expr) {
+    m_op = TPUReduceOp::Add;
+    if (!m_has_value) {
+      m_ssa       = expr.ssa();
+      m_has_value = true;
+    } else {
+      m_ssa = m_builder->emit_binary("add", m_ssa, expr.ssa(),
+                                     TPUDtypeTraits<T>::mlir_type);
+    }
+    return *this;
+  }
+  TPUTraceAccum& operator+=(TPUViewElementProxy<T> const& proxy) {
+    return (*this += proxy.read_expr());
+  }
+  template <class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+  TPUTraceAccum& operator+=(S scalar) {
+    return (*this += TPUExpr<T>(
+                m_builder,
+                m_builder->add_scalar_broadcast(static_cast<T>(scalar))));
+  }
+
+  TPUTraceAccum& operator*=(TPUExpr<T> const& expr) {
+    m_op = TPUReduceOp::Multiply;
+    if (!m_has_value) {
+      m_ssa       = expr.ssa();
+      m_has_value = true;
+    } else {
+      m_ssa = m_builder->emit_binary("multiply", m_ssa, expr.ssa(),
+                                     TPUDtypeTraits<T>::mlir_type);
+    }
+    return *this;
+  }
+  TPUTraceAccum& operator*=(TPUViewElementProxy<T> const& proxy) {
+    return (*this *= proxy.read_expr());
+  }
+  template <class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+  TPUTraceAccum& operator*=(S scalar) {
+    return (*this *= TPUExpr<T>(
+                m_builder,
+                m_builder->add_scalar_broadcast(static_cast<T>(scalar))));
+  }
+
+  void set_op(TPUReduceOp op) noexcept { m_op = op; }
+
+ private:
+  TPUTraceBuilder* m_builder = nullptr;
+  TPUReduceOp m_op           = TPUReduceOp::Add;
+  bool m_has_value           = false;
+  std::string m_ssa;
+};
+
 }  // namespace Impl
 
 /**
@@ -667,6 +819,32 @@ Impl::TPUExpr<T> tpu_max(Impl::TPUViewElementProxy<T> const& a,
   return tpu_max(a.read_expr(), b.read_expr());
 }
 template <class T>
+Impl::TPUExpr<T> tpu_max(Impl::TPUTraceAccum<T>& accum,
+                         Impl::TPUExpr<T> const& b) {
+  accum.set_op(Impl::TPUReduceOp::Maximum);
+  if (!accum.has_value()) {
+    return b;
+  }
+  return Impl::make_tpu_binary(
+      "maximum", Impl::TPUExpr<T>(accum.builder(), accum.ssa()), b);
+}
+template <class T>
+Impl::TPUExpr<T> tpu_max(Impl::TPUTraceAccum<T>& accum,
+                         Impl::TPUViewElementProxy<T> const& b) {
+  return tpu_max(accum, b.read_expr());
+}
+template <class T>
+Impl::TPUExpr<T> tpu_max(Impl::TPUExpr<T> const& a,
+                         Impl::TPUTraceAccum<T>& accum) {
+  return tpu_max(accum, a);
+}
+template <class T>
+Impl::TPUExpr<T> tpu_max(Impl::TPUViewElementProxy<T> const& a,
+                         Impl::TPUTraceAccum<T>& accum) {
+  return tpu_max(accum, a.read_expr());
+}
+
+template <class T>
 Impl::TPUExpr<T> tpu_min(Impl::TPUExpr<T> const& a, Impl::TPUExpr<T> const& b) {
   return Impl::make_tpu_binary("minimum", a, b);
 }
@@ -674,6 +852,31 @@ template <class T>
 Impl::TPUExpr<T> tpu_min(Impl::TPUViewElementProxy<T> const& a,
                          Impl::TPUViewElementProxy<T> const& b) {
   return tpu_min(a.read_expr(), b.read_expr());
+}
+template <class T>
+Impl::TPUExpr<T> tpu_min(Impl::TPUTraceAccum<T>& accum,
+                         Impl::TPUExpr<T> const& b) {
+  accum.set_op(Impl::TPUReduceOp::Minimum);
+  if (!accum.has_value()) {
+    return b;
+  }
+  return Impl::make_tpu_binary(
+      "minimum", Impl::TPUExpr<T>(accum.builder(), accum.ssa()), b);
+}
+template <class T>
+Impl::TPUExpr<T> tpu_min(Impl::TPUTraceAccum<T>& accum,
+                         Impl::TPUViewElementProxy<T> const& b) {
+  return tpu_min(accum, b.read_expr());
+}
+template <class T>
+Impl::TPUExpr<T> tpu_min(Impl::TPUExpr<T> const& a,
+                         Impl::TPUTraceAccum<T>& accum) {
+  return tpu_min(accum, a);
+}
+template <class T>
+Impl::TPUExpr<T> tpu_min(Impl::TPUViewElementProxy<T> const& a,
+                         Impl::TPUTraceAccum<T>& accum) {
+  return tpu_min(accum, a.read_expr());
 }
 
 }  // namespace Kokkos::Experimental
