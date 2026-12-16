@@ -71,7 +71,7 @@
 ### Planned Next Steps (Roadmap)
 1. **Completed (`10938fd8a`):** On-device typed `PJRT_Buffer*` residency eliminating host round-trips across chained, repeated, and in-place StableHLO executions.
 2. **Completed (`90a5898e0`):** Async `PJRT_Event*` tracking and deferred buffer reclamation drained by `TPU::fence()`, `TPU::impl_static_fence()`, host-sync transfers, and teardown (`CoreUnitTest_TPU_Fence`).
-3. **Completed (Step 3):** Multi-instance execution spaces (`TPURuntime` vs per-instance `TPUInternal`, `Kokkos::Experimental::partition_space`, independent `fence()` queues, `CoreUnitTest_TPU_PartitionSpace`).
+3. **Completed (`bbee25806`):** Multi-instance execution spaces (`TPURuntime` vs per-instance `TPUInternal`, `Kokkos::Experimental::partition_space`, independent `fence()` queues, `CoreUnitTest_TPU_PartitionSpace`).
 4. **Kokkos `ParallelFor` / `ParallelReduce` Dispatch:** Lower Kokkos range operations to StableHLO (either via C++20 expression/tracing proxy DSL or compiler-assisted MLIR lowering).
 5. **Incremental Upstream Core Unit Tests:** Enable `SharedAlloc`, `Concepts`, `ExecSpacePartitioning`, `ViewAPI_*`, `DeepCopy*`, `RangePolicy*`, and `Reducers_*` in `core/unit_test/CMakeLists.txt`.
 
@@ -84,6 +84,7 @@
 - `0d91d8bd7`..`4c09e298a`: Sync all 5 `.agents/skills/*/SKILL.md` guides with implemented code
 - `10938fd8a`: Keep typed `PJRT_Buffer*` resident on TPU HBM across StableHLO executions
 - `90a5898e0`: Add async `PJRT_Event*` tracking, real `TPU::fence()`, and `CoreUnitTest_TPU_Fence`
+- `bbee25806`: Support multi-instance TPU execution spaces and `partition_space`
 
 ---
 
