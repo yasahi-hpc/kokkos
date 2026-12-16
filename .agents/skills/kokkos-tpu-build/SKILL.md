@@ -68,6 +68,7 @@ cmake --build /content/kokkos/build --target \
   Kokkos_CoreUnitTest_TPU_Init \
   Kokkos_CoreUnitTest_TPU_Memory \
   Kokkos_CoreUnitTest_TPU_StableHLO \
+  Kokkos_CoreUnitTest_TPU_Fence \
   -j"$(nproc)"
 ```
 

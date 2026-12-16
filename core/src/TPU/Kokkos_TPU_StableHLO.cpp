@@ -11,6 +11,7 @@
 #include "xla/pjrt/c/pjrt_c_api.h"
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace Kokkos::Experimental {
@@ -65,6 +66,40 @@ struct PjrtBufferListGuard {
   }
 };
 
+struct PjrtEventGuard {
+  const PJRT_Api* api = nullptr;
+  PJRT_Event* event   = nullptr;
+
+  PJRT_Event* release() noexcept {
+    PJRT_Event* e = event;
+    event         = nullptr;
+    return e;
+  }
+
+  ~PjrtEventGuard() {
+    if (event != nullptr && api != nullptr) {
+      if (api->PJRT_Event_Await != nullptr) {
+        PJRT_Event_Await_Args await_args{};
+        await_args.struct_size = PJRT_Event_Await_Args_STRUCT_SIZE;
+        await_args.event       = event;
+        PJRT_Error* err        = api->PJRT_Event_Await(&await_args);
+        if (err != nullptr) {
+          (void)Impl::pjrt_error_message_and_destroy(api, err);
+        }
+      }
+      if (api->PJRT_Event_Destroy != nullptr) {
+        PJRT_Event_Destroy_Args destroy_args{};
+        destroy_args.struct_size = PJRT_Event_Destroy_Args_STRUCT_SIZE;
+        destroy_args.event       = event;
+        PJRT_Error* err          = api->PJRT_Event_Destroy(&destroy_args);
+        if (err != nullptr) {
+          (void)Impl::pjrt_error_message_and_destroy(api, err);
+        }
+      }
+    }
+  }
+};
+
 }  // namespace
 
 void tpu_execute_stablehlo(TPU const& exec, std::string const& mlir_module,
@@ -84,10 +119,6 @@ void tpu_execute_stablehlo(TPU const& exec, std::string const& mlir_module,
   PJRT_LoadedExecutable* executable =
       internal->get_or_compile_executable(mlir_module);
 
-  // `arg_buffers` holds all argument handles passed to Execute (both borrowed
-  // resident device buffers and caller-owned temporary buffers).
-  // `temp_input_guard` owns ONLY temporary buffers (host args or uncached
-  // aliasing conversions) and frees them on scope exit.
   std::vector<PJRT_Buffer*> arg_buffers;
   arg_buffers.reserve(inputs.size());
   PjrtBufferListGuard temp_input_guard{api, {}};
@@ -149,9 +180,9 @@ void tpu_execute_stablehlo(TPU const& exec, std::string const& mlir_module,
   PJRT_Event* complete_event = nullptr;
 
   PJRT_LoadedExecutable_Execute_Args exec_args{};
-  exec_args.struct_size            = PJRT_LoadedExecutable_Execute_Args_STRUCT_SIZE;
-  exec_args.executable             = executable;
-  exec_args.options                = &exec_options;
+  exec_args.struct_size = PJRT_LoadedExecutable_Execute_Args_STRUCT_SIZE;
+  exec_args.executable  = executable;
+  exec_args.options     = &exec_options;
   exec_args.argument_lists         = &arg_list_ptr;
   exec_args.num_devices            = 1;
   exec_args.num_args               = arg_buffers.size();
@@ -161,25 +192,59 @@ void tpu_execute_stablehlo(TPU const& exec, std::string const& mlir_module,
 
   KOKKOS_IMPL_TPU_PJRT_SAFE_CALL(
       api, api->PJRT_LoadedExecutable_Execute(&exec_args));
+  PjrtEventGuard event_guard{api, complete_event};
 
-  KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT(api, complete_event,
-                                   "PJRT_LoadedExecutable_Execute");
+  bool has_host_output = false;
+  PjrtBufferListGuard deferred_guard{api, {}};
+  deferred_guard.buffers.reserve(temp_input_guard.buffers.size() +
+                                 outputs.size());
 
+  // Attach all device outputs directly into their TPUSpace allocations.
+  // Any previously resident buffers that are replaced are deferred until
+  // `complete_event` completes (safe for in-place updates like y = a*x + y).
   for (size_t i = 0; i < outputs.size(); ++i) {
-    auto const& out                  = outputs[i];
-    const PJRT_Buffer_Type pjrt_type = to_pjrt_dtype(out.dtype);
-    const size_t nbytes              = tensor_byte_size(out);
-
-    if (!out.is_host) {
-      // Transfer ownership of the TPU-resident output PJRT_Buffer* directly
-      // into the destination TPUSpace allocation (zero host round-trip).
-      PJRT_Buffer* out_buf     = output_guard.buffers[i];
-      output_guard.buffers[i]  = nullptr;
-      internal->attach_typed_output_buffer(
-          out.ptr, static_cast<int>(pjrt_type), out.dims, out_buf);
+    auto const& out = outputs[i];
+    if (out.is_host) {
+      has_host_output = true;
       continue;
     }
 
+    const PJRT_Buffer_Type pjrt_type = to_pjrt_dtype(out.dtype);
+    PJRT_Buffer* out_buf             = output_guard.buffers[i];
+    output_guard.buffers[i]          = nullptr;
+    internal->attach_typed_output_buffer(
+        out.ptr, static_cast<int>(pjrt_type), out.dims, out_buf,
+        &deferred_guard.buffers);
+  }
+
+  // Move temporary input buffers (e.g., host scalars) into deferred_guard so
+  // they remain alive until `complete_event` finishes.
+  for (PJRT_Buffer* buf : temp_input_guard.buffers) {
+    deferred_guard.buffers.push_back(buf);
+  }
+  temp_input_guard.buffers.clear();
+
+  // Enqueue the async execution event and transfer ownership of deferred
+  // buffers to TPUInternal's pending event queue.
+  internal->enqueue_pending_event(event_guard.release(),
+                                  "PJRT_LoadedExecutable_Execute",
+                                  std::move(deferred_guard.buffers));
+  deferred_guard.buffers.clear();
+
+  if (!has_host_output) {
+    // Fully asynchronous device launch: caller may chain additional ops or
+    // synchronize via TPU::fence() / Kokkos::fence() / Kokkos::deep_copy().
+    return;
+  }
+
+  // For host outputs, initiate D2H copies and drain all pending events before
+  // returning so the caller can read host output buffers immediately.
+  for (size_t i = 0; i < outputs.size(); ++i) {
+    auto const& out = outputs[i];
+    if (!out.is_host) {
+      continue;
+    }
+    const size_t nbytes = tensor_byte_size(out);
     if (nbytes == 0) {
       continue;
     }
@@ -201,6 +266,8 @@ void tpu_execute_stablehlo(TPU const& exec, std::string const& mlir_module,
     KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT(api, to_host_args.event,
                                      "PJRT_Buffer_ToHostBuffer(output)");
   }
+
+  internal->drain_pending_events();
 }
 
 }  // namespace Kokkos::Experimental

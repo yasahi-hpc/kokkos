@@ -19,6 +19,7 @@ struct PJRT_Api;
 struct PJRT_Buffer;
 struct PJRT_Client;
 struct PJRT_Device;
+struct PJRT_Event;
 struct PJRT_LoadedExecutable;
 
 namespace Kokkos {
@@ -75,9 +76,19 @@ class TPUInternal {
       void* ptr, int pjrt_type, std::vector<int64_t> const& dims,
       bool& out_caller_owns,
       std::vector<PJRT_Buffer*> const& pinned_inputs);
-  void attach_typed_output_buffer(void* ptr, int pjrt_type,
-                                  std::vector<int64_t> const& dims,
-                                  PJRT_Buffer* buffer);
+  void attach_typed_output_buffer(
+      void* ptr, int pjrt_type, std::vector<int64_t> const& dims,
+      PJRT_Buffer* buffer,
+      std::vector<PJRT_Buffer*>* retired_buffers = nullptr);
+
+  // Asynchronous PJRT_Event queue management (drained by TPU::fence(),
+  // TPU::impl_static_fence(), synchronous host transfers, and teardown).
+  void enqueue_pending_event(PJRT_Event* event, std::string context,
+                             std::vector<PJRT_Buffer*> deferred_buffers = {});
+  void drain_pending_events() const;
+  size_t pending_event_count() const;
+  size_t drained_event_count() const;
+  void reset_event_stats();
 
   // Transfer instrumentation for tests and diagnostics.
   size_t host_to_device_transfer_count() const;
@@ -105,6 +116,12 @@ class TPUInternal {
     PJRT_Buffer* buffer = nullptr;
     bool raw_dirty      = false;
     TypedResidentBuffer typed;
+  };
+
+  struct PendingEventEntry {
+    PJRT_Event* event = nullptr;
+    std::string context;
+    std::vector<PJRT_Buffer*> deferred_buffers;
   };
 
   PJRT_Buffer* upload_typed_buffer_locked(const void* host_data, int pjrt_type,
@@ -139,6 +156,10 @@ class TPUInternal {
 
   mutable std::mutex m_exec_mutex;
   std::unordered_map<std::string, PJRT_LoadedExecutable*> m_executable_cache;
+
+  mutable std::mutex m_event_mutex;
+  mutable std::vector<PendingEventEntry> m_pending_events;
+  mutable size_t m_drained_event_count = 0;
 };
 
 }  // namespace Kokkos::Experimental::Impl

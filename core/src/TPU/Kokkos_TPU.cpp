@@ -53,7 +53,7 @@ void TPU::impl_static_fence(std::string const& name) {
           GlobalDeviceSynchronization,
       [&]() {
         if (Impl::TPUInternal::default_instance.get() != nullptr) {
-          // Synchronization is currently synchronous per PJRT call.
+          Impl::TPUInternal::default_instance->drain_pending_events();
         }
       });
 }

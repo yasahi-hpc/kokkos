@@ -1,0 +1,191 @@
+=== Step 2: Async PJRT_Event Tracking & TPU::fence() Verification ===
+Date: 2026-12-16T14:13:31Z
+--- Check /dev/vfio/0 ---
+TPU free
+
+--- Run 1: Full TPU CTest Suite (-j1) ---
+Internal ctest changing into directory: /content/kokkos/build
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+Test project /content/kokkos/build
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 6
+    Start 6: Kokkos_CoreUnitTest_TPU_Init
+
+6: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Init
+6: Working Directory: /content/kokkos/build/core/unit_test
+6: Environment variable modifications: 
+6:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+6: Test timeout computed to be: 1500
+6: [==========] Running 2 tests from 1 test suite.
+6: [----------] Global test environment set-up.
+6: [----------] 2 tests from tpu
+6: [ RUN      ] tpu.compile_time_traits
+6: [       OK ] tpu.compile_time_traits (0 ms)
+6: [ RUN      ] tpu.initialize_query_fence_finalize
+6: Device Execution Space:
+6:   KOKKOS_ENABLE_TPU: yes
+6: 
+6: TPU Runtime Configuration:
+6:   macro  KOKKOS_ENABLE_TPU        : defined
+6:   PJRT library                    : /usr/local/lib/python3.13/dist-packages/libtpu/libtpu.so
+6:   PJRT C API version              : 0.116 (header 0.116)
+6:   PJRT platform                   : tpu
+6:   TPU device kind                 : TPU v5 lite
+6:   Addressable TPU devices         : 1 (selected=0)
+6:   PJRT platform version           : TFRT TPU v5 lite
+6: Built on Oct 7 2026 00:47:01 (1791359221) cl/994787025
+6:   Device debug string             : TPU_0(process=0,(0,0,0,0))
+6: [       OK ] tpu.initialize_query_fence_finalize (2495 ms)
+6: [----------] 2 tests from tpu (2495 ms total)
+6: 
+6: [----------] Global test environment tear-down
+6: [==========] 2 tests from 1 test suite ran. (2495 ms total)
+6: [  PASSED  ] 2 tests.
+1/4 Test #6: Kokkos_CoreUnitTest_TPU_Init ........   Passed    2.56 sec
+test 7
+    Start 7: Kokkos_CoreUnitTest_TPU_Memory
+
+7: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Memory
+7: Working Directory: /content/kokkos/build/core/unit_test
+7: Environment variable modifications: 
+7:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+7: Test timeout computed to be: 1500
+7: [==========] Running 4 tests from 1 test suite.
+7: [----------] Global test environment set-up.
+7: [----------] 4 tests from tpu_memory
+7: [ RUN      ] tpu_memory.untracked_alloc_copy_zero_dealloc
+7: [       OK ] tpu_memory.untracked_alloc_copy_zero_dealloc (0 ms)
+7: [ RUN      ] tpu_memory.view_zero_init_and_roundtrip_edge_sizes
+7: [       OK ] tpu_memory.view_zero_init_and_roundtrip_edge_sizes (3 ms)
+7: [ RUN      ] tpu_memory.view_subview_partial_deep_copy
+7: [       OK ] tpu_memory.view_subview_partial_deep_copy (0 ms)
+7: [ RUN      ] tpu_memory.hundred_iteration_no_hbm_leak
+7: [       OK ] tpu_memory.hundred_iteration_no_hbm_leak (41 ms)
+7: [----------] 4 tests from tpu_memory (46 ms total)
+7: 
+7: [----------] Global test environment tear-down
+7: [==========] 4 tests from 1 test suite ran. (46 ms total)
+7: [  PASSED  ] 4 tests.
+2/4 Test #7: Kokkos_CoreUnitTest_TPU_Memory ......   Passed    2.70 sec
+test 8
+    Start 8: Kokkos_CoreUnitTest_TPU_StableHLO
+
+8: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_StableHLO
+8: Working Directory: /content/kokkos/build/core/unit_test
+8: Environment variable modifications: 
+8:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+8: Test timeout computed to be: 1500
+8: [==========] Running 5 tests from 1 test suite.
+8: [----------] Global test environment set-up.
+8: [----------] 5 tests from tpu_stablehlo
+8: [ RUN      ] tpu_stablehlo.axpy_matches_serial_edge_sizes
+8: [       OK ] tpu_stablehlo.axpy_matches_serial_edge_sizes (239 ms)
+8: [ RUN      ] tpu_stablehlo.reduce_sum_matches_serial_edge_sizes
+8: [       OK ] tpu_stablehlo.reduce_sum_matches_serial_edge_sizes (53 ms)
+8: [ RUN      ] tpu_stablehlo.chained_ops_zero_host_roundtrips
+8: [       OK ] tpu_stablehlo.chained_ops_zero_host_roundtrips (34 ms)
+8: [ RUN      ] tpu_stablehlo.in_place_update_and_h2d_coherence
+8: [       OK ] tpu_stablehlo.in_place_update_and_h2d_coherence (19 ms)
+8: [ RUN      ] tpu_stablehlo.hundred_iteration_cached_exec_no_hbm_leak
+8: [       OK ] tpu_stablehlo.hundred_iteration_cached_exec_no_hbm_leak (6 ms)
+8: [----------] 5 tests from tpu_stablehlo (353 ms total)
+8: 
+8: [----------] Global test environment tear-down
+8: [==========] 5 tests from 1 test suite ran. (354 ms total)
+8: [  PASSED  ] 5 tests.
+3/4 Test #8: Kokkos_CoreUnitTest_TPU_StableHLO ...   Passed    2.90 sec
+test 9
+    Start 9: Kokkos_CoreUnitTest_TPU_Fence
+
+9: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Fence
+9: Working Directory: /content/kokkos/build/core/unit_test
+9: Environment variable modifications: 
+9:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+9: Test timeout computed to be: 1500
+9: [==========] Running 4 tests from 1 test suite.
+9: [----------] Global test environment set-up.
+9: [----------] 4 tests from tpu_fence
+9: [ RUN      ] tpu_fence.async_launch_and_instance_fence
+9: [       OK ] tpu_fence.async_launch_and_instance_fence (194 ms)
+9: [ RUN      ] tpu_fence.global_static_fence_drains_pending_events
+9: [       OK ] tpu_fence.global_static_fence_drains_pending_events (17 ms)
+9: [ RUN      ] tpu_fence.deep_copy_drains_pending_events_before_readback
+9: [       OK ] tpu_fence.deep_copy_drains_pending_events_before_readback (18 ms)
+9: [ RUN      ] tpu_fence.async_burst_no_event_or_buffer_leak
+9: [       OK ] tpu_fence.async_burst_no_event_or_buffer_leak (19 ms)
+9: [----------] 4 tests from tpu_fence (250 ms total)
+9: 
+9: [----------] Global test environment tear-down
+9: [==========] 4 tests from 1 test suite ran. (250 ms total)
+9: [  PASSED  ] 4 tests.
+4/4 Test #9: Kokkos_CoreUnitTest_TPU_Fence .......   Passed    3.04 sec
+
+The following tests passed:
+	Kokkos_CoreUnitTest_TPU_Init
+	Kokkos_CoreUnitTest_TPU_Memory
+	Kokkos_CoreUnitTest_TPU_StableHLO
+	Kokkos_CoreUnitTest_TPU_Fence
+
+100% tests passed, 0 tests failed out of 4
+
+Label Time Summary:
+Kokkos    =  11.20 sec*proc (4 tests)
+
+Total Test time (real) =  11.21 sec
+
+--- Run 2: Repeat CoreUnitTest_TPU_Fence (verify clean teardown) ---
+Internal ctest changing into directory: /content/kokkos/build
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+Test project /content/kokkos/build
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 9
+    Start 9: Kokkos_CoreUnitTest_TPU_Fence
+
+9: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Fence
+9: Working Directory: /content/kokkos/build/core/unit_test
+9: Environment variable modifications: 
+9:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+9: Test timeout computed to be: 1500
+9: [==========] Running 4 tests from 1 test suite.
+9: [----------] Global test environment set-up.
+9: [----------] 4 tests from tpu_fence
+9: [ RUN      ] tpu_fence.async_launch_and_instance_fence
+9: [       OK ] tpu_fence.async_launch_and_instance_fence (196 ms)
+9: [ RUN      ] tpu_fence.global_static_fence_drains_pending_events
+9: [       OK ] tpu_fence.global_static_fence_drains_pending_events (18 ms)
+9: [ RUN      ] tpu_fence.deep_copy_drains_pending_events_before_readback
+9: [       OK ] tpu_fence.deep_copy_drains_pending_events_before_readback (17 ms)
+9: [ RUN      ] tpu_fence.async_burst_no_event_or_buffer_leak
+9: [       OK ] tpu_fence.async_burst_no_event_or_buffer_leak (20 ms)
+9: [----------] 4 tests from tpu_fence (252 ms total)
+9: 
+9: [----------] Global test environment tear-down
+9: [==========] 4 tests from 1 test suite ran. (252 ms total)
+9: [  PASSED  ] 4 tests.
+1/1 Test #9: Kokkos_CoreUnitTest_TPU_Fence ....   Passed    2.94 sec
+
+The following tests passed:
+	Kokkos_CoreUnitTest_TPU_Fence
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+Kokkos    =   2.94 sec*proc (1 test)
+
+Total Test time (real) =   2.94 sec

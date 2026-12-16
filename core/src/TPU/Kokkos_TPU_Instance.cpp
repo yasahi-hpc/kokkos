@@ -297,7 +297,12 @@ TPUInternal::TPUInternal(InitializationSettings const& settings) {
 }
 
 TPUInternal::~TPUInternal() {
-  fence("Kokkos::Experimental::Impl::TPUInternal: fence on destruction");
+  try {
+    fence("Kokkos::Experimental::Impl::TPUInternal: fence on destruction");
+  } catch (...) {
+    // Destructors must not throw; drain_pending_events already destroyed all
+    // pending events and deferred buffers before throwing.
+  }
 
   // Destroy all remaining PJRT_Buffers and PJRT_LoadedExecutables before
   // PJRT_Client_Destroy.
@@ -367,10 +372,7 @@ void TPUInternal::fence(std::string const& name) const {
       Kokkos::Experimental::TPU>(
       name,
       Kokkos::Tools::Experimental::Impl::DirectFenceIDHandle{instance_id()},
-      [&]() {
-        // Transfers and executions currently await their PJRT_Event before
-        // returning; future async event queues will drain here.
-      });
+      [&]() { drain_pending_events(); });
 }
 
 uint32_t TPUInternal::instance_id() const noexcept {
@@ -517,6 +519,8 @@ void TPUInternal::deallocate_device_bytes(void* ptr, size_t /*size*/) {
     return;
   }
 
+  drain_pending_events();
+
   std::lock_guard<std::mutex> lock(m_alloc_mutex);
   const uintptr_t base = reinterpret_cast<uintptr_t>(ptr);
   auto it              = m_allocations.find(base);
@@ -538,6 +542,8 @@ void TPUInternal::copy_host_to_device(void* dst, const void* src, size_t n) {
     Kokkos::Impl::throw_runtime_exception(
         "Kokkos::Experimental::TPUSpace: null pointer in copy_host_to_device");
   }
+
+  drain_pending_events();
 
   std::lock_guard<std::mutex> lock(m_alloc_mutex);
   const uintptr_t addr = reinterpret_cast<uintptr_t>(dst);
@@ -590,6 +596,8 @@ void TPUInternal::copy_device_to_host(void* dst, const void* src, size_t n) {
         "Kokkos::Experimental::TPUSpace: null pointer in copy_device_to_host");
   }
 
+  drain_pending_events();
+
   std::lock_guard<std::mutex> lock(m_alloc_mutex);
   const uintptr_t addr = reinterpret_cast<uintptr_t>(src);
   auto it     = find_allocation_locked(addr, n, "copy_device_to_host");
@@ -627,6 +635,8 @@ void TPUInternal::copy_device_to_device(void* dst, const void* src, size_t n) {
         "Kokkos::Experimental::TPUSpace: null pointer in "
         "copy_device_to_device");
   }
+
+  drain_pending_events();
 
   std::lock_guard<std::mutex> lock(m_alloc_mutex);
   const uintptr_t src_addr = reinterpret_cast<uintptr_t>(src);
@@ -702,6 +712,8 @@ void TPUInternal::zero_device_bytes(void* dst, size_t n) {
         "Kokkos::Experimental::TPUSpace: null pointer in zero_device_bytes");
   }
 
+  drain_pending_events();
+
   std::lock_guard<std::mutex> lock(m_alloc_mutex);
   const uintptr_t addr = reinterpret_cast<uintptr_t>(dst);
   auto it     = find_allocation_locked(addr, n, "zero_device_bytes");
@@ -749,12 +761,22 @@ size_t TPUInternal::live_allocation_count() const {
 }
 
 size_t TPUInternal::live_pjrt_buffer_count() const {
-  std::lock_guard<std::mutex> lock(m_alloc_mutex);
   size_t count = 0;
-  for (auto const& [addr, entry] : m_allocations) {
-    (void)addr;
-    if (entry.buffer != nullptr) ++count;
-    if (entry.typed.buffer != nullptr) ++count;
+  {
+    std::lock_guard<std::mutex> lock(m_alloc_mutex);
+    for (auto const& [addr, entry] : m_allocations) {
+      (void)addr;
+      if (entry.buffer != nullptr) ++count;
+      if (entry.typed.buffer != nullptr) ++count;
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(m_event_mutex);
+    for (auto const& pending : m_pending_events) {
+      for (PJRT_Buffer* buf : pending.deferred_buffers) {
+        if (buf != nullptr) ++count;
+      }
+    }
   }
   return count;
 }
@@ -828,9 +850,9 @@ PJRT_Buffer* TPUInternal::acquire_typed_input_buffer(
   return typed_buf;
 }
 
-void TPUInternal::attach_typed_output_buffer(void* ptr, int pjrt_type,
-                                             std::vector<int64_t> const& dims,
-                                             PJRT_Buffer* buffer) {
+void TPUInternal::attach_typed_output_buffer(
+    void* ptr, int pjrt_type, std::vector<int64_t> const& dims,
+    PJRT_Buffer* buffer, std::vector<PJRT_Buffer*>* retired_buffers) {
   const size_t nbytes = compute_tensor_bytes(pjrt_type, dims);
   if (nbytes == 0 || buffer == nullptr) {
     pjrt_delete_and_destroy_buffer(m_api, buffer);
@@ -856,7 +878,11 @@ void TPUInternal::attach_typed_output_buffer(void* ptr, int pjrt_type,
   }
 
   if (entry.typed.buffer != nullptr && entry.typed.buffer != buffer) {
-    pjrt_delete_and_destroy_buffer(m_api, entry.typed.buffer);
+    if (retired_buffers != nullptr) {
+      retired_buffers->push_back(entry.typed.buffer);
+    } else {
+      pjrt_delete_and_destroy_buffer(m_api, entry.typed.buffer);
+    }
   }
   entry.typed.offset    = offset;
   entry.typed.byte_size = nbytes;
@@ -864,6 +890,96 @@ void TPUInternal::attach_typed_output_buffer(void* ptr, int pjrt_type,
   entry.typed.dims      = dims;
   entry.typed.buffer    = buffer;
   entry.raw_dirty       = true;
+}
+
+void TPUInternal::enqueue_pending_event(
+    PJRT_Event* event, std::string context,
+    std::vector<PJRT_Buffer*> deferred_buffers) {
+  if (event == nullptr) {
+    for (PJRT_Buffer* buf : deferred_buffers) {
+      pjrt_delete_and_destroy_buffer(m_api, buf);
+    }
+    return;
+  }
+  std::lock_guard<std::mutex> lock(m_event_mutex);
+  m_pending_events.push_back(
+      PendingEventEntry{event, std::move(context), std::move(deferred_buffers)});
+}
+
+void TPUInternal::drain_pending_events() const {
+  std::vector<PendingEventEntry> to_drain;
+  {
+    std::lock_guard<std::mutex> lock(m_event_mutex);
+    if (m_pending_events.empty()) {
+      return;
+    }
+    to_drain.swap(m_pending_events);
+  }
+
+  std::string first_error;
+  size_t drained = 0;
+
+  for (auto& pending : to_drain) {
+    PJRT_Error* await_err = nullptr;
+    if (pending.event != nullptr && m_api != nullptr) {
+      if (m_api->PJRT_Event_Await != nullptr) {
+        PJRT_Event_Await_Args await_args{};
+        await_args.struct_size = PJRT_Event_Await_Args_STRUCT_SIZE;
+        await_args.event       = pending.event;
+        await_err              = m_api->PJRT_Event_Await(&await_args);
+      }
+      if (m_api->PJRT_Event_Destroy != nullptr) {
+        PJRT_Event_Destroy_Args destroy_args{};
+        destroy_args.struct_size = PJRT_Event_Destroy_Args_STRUCT_SIZE;
+        destroy_args.event       = pending.event;
+        PJRT_Error* destroy_err  = m_api->PJRT_Event_Destroy(&destroy_args);
+        if (destroy_err != nullptr) {
+          if (await_err == nullptr) {
+            await_err = destroy_err;
+          } else {
+            (void)pjrt_error_message_and_destroy(m_api, destroy_err);
+          }
+        }
+      }
+    }
+
+    for (PJRT_Buffer* buf : pending.deferred_buffers) {
+      pjrt_delete_and_destroy_buffer(m_api, buf);
+    }
+    ++drained;
+
+    if (await_err != nullptr) {
+      std::string detail = pjrt_error_message_and_destroy(m_api, await_err);
+      if (first_error.empty()) {
+        first_error = "Kokkos::Experimental::TPU async PJRT error in " +
+                      pending.context + ": " + detail;
+      }
+    }
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(m_event_mutex);
+    m_drained_event_count += drained;
+  }
+
+  if (!first_error.empty()) {
+    Kokkos::Impl::throw_runtime_exception(first_error);
+  }
+}
+
+size_t TPUInternal::pending_event_count() const {
+  std::lock_guard<std::mutex> lock(m_event_mutex);
+  return m_pending_events.size();
+}
+
+size_t TPUInternal::drained_event_count() const {
+  std::lock_guard<std::mutex> lock(m_event_mutex);
+  return m_drained_event_count;
+}
+
+void TPUInternal::reset_event_stats() {
+  std::lock_guard<std::mutex> lock(m_event_mutex);
+  m_drained_event_count = 0;
 }
 
 size_t TPUInternal::host_to_device_transfer_count() const {
