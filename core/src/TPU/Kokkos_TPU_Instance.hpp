@@ -101,6 +101,10 @@ class TPUInternal {
   PJRT_LoadedExecutable* get_or_compile_executable(
       std::string const& mlir_module);
   size_t cached_executable_count() const;
+  size_t executable_cache_capacity() const;
+  void set_executable_cache_capacity(size_t capacity);
+  size_t executable_eviction_count() const;
+  void clear_executable_cache();
 
  private:
   struct PendingEventEntry {

@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <list>
 #include <map>
 #include <mutex>
 #include <new>
@@ -321,22 +322,12 @@ class TPURuntime {
     }
     {
       std::lock_guard<std::mutex> lock(m_exec_mutex);
-      if (m_api != nullptr && m_api->PJRT_LoadedExecutable_Destroy != nullptr) {
-        for (auto& [key, exec] : m_executable_cache) {
-          (void)key;
-          if (exec != nullptr) {
-            PJRT_LoadedExecutable_Destroy_Args del_args{};
-            del_args.struct_size =
-                PJRT_LoadedExecutable_Destroy_Args_STRUCT_SIZE;
-            del_args.executable = exec;
-            PJRT_Error* err = m_api->PJRT_LoadedExecutable_Destroy(&del_args);
-            if (err != nullptr) {
-              (void)pjrt_error_message_and_destroy(m_api, err);
-            }
-          }
-        }
+      for (auto& [key, exec] : m_exec_lru) {
+        (void)key;
+        destroy_executable(exec);
       }
       m_executable_cache.clear();
+      m_exec_lru.clear();
     }
 
     if (m_client != nullptr && m_api != nullptr &&
@@ -866,10 +857,13 @@ class TPURuntime {
 
   PJRT_LoadedExecutable* get_or_compile_executable(
       std::string const& mlir_module) {
-    std::lock_guard<std::mutex> lock(m_exec_mutex);
-    if (auto it = m_executable_cache.find(mlir_module);
-        it != m_executable_cache.end()) {
-      return it->second;
+    {
+      std::lock_guard<std::mutex> lock(m_exec_mutex);
+      if (auto it = m_executable_cache.find(mlir_module);
+          it != m_executable_cache.end()) {
+        m_exec_lru.splice(m_exec_lru.begin(), m_exec_lru, it->second);
+        return it->second->second;
+      }
     }
 
     constexpr const char kFormat[] = "mlir";
@@ -895,8 +889,18 @@ class TPURuntime {
         reinterpret_cast<const char*>(kSingleDeviceCompileOptions);
     compile_args.compile_options_size = sizeof(kSingleDeviceCompileOptions);
 
-    KOKKOS_IMPL_TPU_PJRT_SAFE_CALL(m_api,
-                                   m_api->PJRT_Client_Compile(&compile_args));
+    {
+      struct ScopedCompileRegion {
+        ScopedCompileRegion() {
+          Kokkos::Tools::pushRegion(
+              "Kokkos::Experimental::TPU::PJRT_Client_Compile");
+        }
+        ~ScopedCompileRegion() { Kokkos::Tools::popRegion(); }
+      } compile_region;
+
+      KOKKOS_IMPL_TPU_PJRT_SAFE_CALL(m_api,
+                                     m_api->PJRT_Client_Compile(&compile_args));
+    }
 
     if (compile_args.executable == nullptr) {
       Kokkos::Impl::throw_runtime_exception(
@@ -904,13 +908,100 @@ class TPURuntime {
           "executable");
     }
 
-    m_executable_cache.emplace(mlir_module, compile_args.executable);
-    return compile_args.executable;
+    PJRT_LoadedExecutable* result = compile_args.executable;
+    std::vector<PJRT_LoadedExecutable*> evicted;
+    {
+      std::lock_guard<std::mutex> lock(m_exec_mutex);
+      if (auto it = m_executable_cache.find(mlir_module);
+          it != m_executable_cache.end()) {
+        // Another thread compiled the same module concurrently.
+        evicted.push_back(result);
+        m_exec_lru.splice(m_exec_lru.begin(), m_exec_lru, it->second);
+        result = it->second->second;
+      } else {
+        m_exec_lru.emplace_front(mlir_module, result);
+        m_executable_cache.emplace(m_exec_lru.front().first,
+                                   m_exec_lru.begin());
+        while (m_exec_cache_capacity > 0 &&
+               m_exec_lru.size() > m_exec_cache_capacity) {
+          auto& lru_entry = m_exec_lru.back();
+          m_executable_cache.erase(lru_entry.first);
+          evicted.push_back(lru_entry.second);
+          m_exec_lru.pop_back();
+          ++m_exec_eviction_count;
+        }
+      }
+    }
+
+    if (!evicted.empty()) {
+      // Drain all in-flight executions before destroying evicted executables.
+      drain_all_instances();
+      for (PJRT_LoadedExecutable* exec : evicted) {
+        destroy_executable(exec);
+      }
+    }
+
+    return result;
   }
 
   size_t cached_executable_count() const {
     std::lock_guard<std::mutex> lock(m_exec_mutex);
     return m_executable_cache.size();
+  }
+
+  size_t executable_cache_capacity() const {
+    std::lock_guard<std::mutex> lock(m_exec_mutex);
+    return m_exec_cache_capacity;
+  }
+
+  void set_executable_cache_capacity(size_t capacity) {
+    if (capacity == 0) {
+      Kokkos::Impl::throw_runtime_exception(
+          "Kokkos::Experimental::TPU: executable cache capacity must be >= 1");
+    }
+    std::vector<PJRT_LoadedExecutable*> evicted;
+    {
+      std::lock_guard<std::mutex> lock(m_exec_mutex);
+      m_exec_cache_capacity = capacity;
+      while (m_exec_lru.size() > m_exec_cache_capacity) {
+        auto& lru_entry = m_exec_lru.back();
+        m_executable_cache.erase(lru_entry.first);
+        evicted.push_back(lru_entry.second);
+        m_exec_lru.pop_back();
+        ++m_exec_eviction_count;
+      }
+    }
+    if (!evicted.empty()) {
+      drain_all_instances();
+      for (PJRT_LoadedExecutable* exec : evicted) {
+        destroy_executable(exec);
+      }
+    }
+  }
+
+  size_t executable_eviction_count() const {
+    std::lock_guard<std::mutex> lock(m_exec_mutex);
+    return m_exec_eviction_count;
+  }
+
+  void clear_executable_cache() {
+    std::vector<PJRT_LoadedExecutable*> cleared;
+    {
+      std::lock_guard<std::mutex> lock(m_exec_mutex);
+      cleared.reserve(m_exec_lru.size());
+      for (auto& [key, exec] : m_exec_lru) {
+        (void)key;
+        cleared.push_back(exec);
+      }
+      m_executable_cache.clear();
+      m_exec_lru.clear();
+    }
+    if (!cleared.empty()) {
+      drain_all_instances();
+      for (PJRT_LoadedExecutable* exec : cleared) {
+        destroy_executable(exec);
+      }
+    }
   }
 
  private:
@@ -1095,8 +1186,27 @@ class TPURuntime {
   size_t m_d2h_transfer_count     = 0;
   size_t m_typed_resident_hit_cnt = 0;
 
+  void destroy_executable(PJRT_LoadedExecutable* exec) noexcept {
+    if (exec != nullptr && m_api != nullptr &&
+        m_api->PJRT_LoadedExecutable_Destroy != nullptr) {
+      PJRT_LoadedExecutable_Destroy_Args del_args{};
+      del_args.struct_size = PJRT_LoadedExecutable_Destroy_Args_STRUCT_SIZE;
+      del_args.executable  = exec;
+      PJRT_Error* err      = m_api->PJRT_LoadedExecutable_Destroy(&del_args);
+      if (err != nullptr) {
+        (void)pjrt_error_message_and_destroy(m_api, err);
+      }
+    }
+  }
+
+  using ExecLruList =
+      std::list<std::pair<std::string, PJRT_LoadedExecutable*>>;
+
   mutable std::mutex m_exec_mutex;
-  std::unordered_map<std::string, PJRT_LoadedExecutable*> m_executable_cache;
+  size_t m_exec_cache_capacity = 256;
+  size_t m_exec_eviction_count = 0;
+  ExecLruList m_exec_lru;
+  std::unordered_map<std::string, ExecLruList::iterator> m_executable_cache;
 
   mutable std::mutex m_instances_mutex;
   std::vector<TPUInternal*> m_active_instances;
@@ -1349,6 +1459,18 @@ PJRT_LoadedExecutable* TPUInternal::get_or_compile_executable(
 }
 size_t TPUInternal::cached_executable_count() const {
   return m_runtime->cached_executable_count();
+}
+size_t TPUInternal::executable_cache_capacity() const {
+  return m_runtime->executable_cache_capacity();
+}
+void TPUInternal::set_executable_cache_capacity(size_t capacity) {
+  m_runtime->set_executable_cache_capacity(capacity);
+}
+size_t TPUInternal::executable_eviction_count() const {
+  return m_runtime->executable_eviction_count();
+}
+void TPUInternal::clear_executable_cache() {
+  m_runtime->clear_executable_cache();
 }
 
 }  // namespace Kokkos::Experimental::Impl

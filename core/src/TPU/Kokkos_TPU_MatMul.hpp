@@ -16,6 +16,7 @@ static_assert(false,
 #include <TPU/Kokkos_TPU_StableHLO.hpp>
 #include <TPU/Kokkos_TPU_Trace.hpp>
 #include <impl/Kokkos_Error.hpp>
+#include <impl/Kokkos_Profiling.hpp>
 
 #include <cstdint>
 #include <sstream>
@@ -37,6 +38,13 @@ inline std::string tpu_matmul_tensor_type(std::vector<int64_t> const& dims,
   oss << mlir_type << ">";
   return oss.str();
 }
+
+struct TPUScopedProfileRegion {
+  explicit TPUScopedProfileRegion(const char* name) {
+    Kokkos::Tools::pushRegion(name);
+  }
+  ~TPUScopedProfileRegion() { Kokkos::Tools::popRegion(); }
+};
 
 }  // namespace Impl
 
@@ -128,6 +136,7 @@ void tpu_matmul(TPU const& exec, ViewC const& C, ViewA const& A,
       TPUTensorArg{const_cast<void*>(static_cast<const void*>(C.data())),
                    TC::dtype, c_dims, /*is_host=*/false}};
 
+  Impl::TPUScopedProfileRegion region("Kokkos::Experimental::tpu_matmul");
   tpu_execute_stablehlo(exec, mlir.str(), inputs, outputs);
 }
 
@@ -194,6 +203,7 @@ void tpu_matvec(TPU const& exec, ViewY const& y, ViewA const& A,
       TPUTensorArg{const_cast<void*>(static_cast<const void*>(y.data())),
                    TY::dtype, {M}, /*is_host=*/false}};
 
+  Impl::TPUScopedProfileRegion region("Kokkos::Experimental::tpu_matvec");
   tpu_execute_stablehlo(exec, mlir.str(), inputs, outputs);
 }
 
