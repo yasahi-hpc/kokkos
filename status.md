@@ -34,7 +34,7 @@
 - `Kokkos_TPU_Instance.hpp` / `Kokkos_TPU_Instance.cpp`: Splits process-shared `TPURuntime` (`std::shared_ptr<TPURuntime>`) from per-instance `Impl::TPUInternal`, handling:
   - Dynamic loading of `libtpu.so` (`TPU_LIBRARY_PATH` -> `LIBTPU_PATH` -> `/usr/local/lib/python*/{dist,site}-packages/libtpu/libtpu.so` -> `libtpu.so`) with process-wide handle retention and one-time `PJRT_Plugin_Initialize`.
   - `PJRT_Client` lifecycle (`PJRT_Client_Create` / `PJRT_Client_Destroy`), platform/device metadata queries, and addressable device selection.
-  - Mutex-protected HBM allocation registry mapping synthetic 256B-aligned device addresses (`0x100000000000+`) to `U8[size]` `PJRT_Buffer*` handles on TPU HBM plus an optional on-device resident typed `PJRT_Buffer*` slice (`TypedResidentBuffer` with lazy `raw_dirty` sync), supporting `SharedAllocationHeader` offset arithmetic, subviews, direct typed `H2D`/`D2H` fast paths, zero-roundtrip chained/in-place StableHLO execution, and transfer/residency counters (`host_to_device_transfer_count`, `device_to_host_transfer_count`, `typed_resident_hit_count`, `live_pjrt_buffer_count`).
+  - Mutex-protected HBM allocation registry mapping synthetic 256B-aligned device addresses (`0x100000000000+`) to `U8[size]` `PJRT_Buffer*` handles on TPU HBM plus an optional on-device resident typed `PJRT_Buffer*` slice (`TypedResidentBuffer` with lazy `raw_dirty` sync), supporting `SharedAllocationHeader` offset arithmetic, subviews, `BadAlloc`-compatible `nullptr` returns on oversized/failed allocations, direct typed `H2D`/`D2H` fast paths, zero-roundtrip chained/in-place StableHLO execution, and transfer/residency counters (`host_to_device_transfer_count`, `device_to_host_transfer_count`, `typed_resident_hit_count`, `live_pjrt_buffer_count`).
   - Per-instance `PJRT_LoadedExecutable*` compilation cache (using minimal 6-byte serialized `xla::CompileOptionsProto` `{0x1a, 0x04, 0x20, 0x01, 0x28, 0x01}` for `num_replicas=1, num_partitions=1`), with deterministic destruction of all buffers and executables before `PJRT_Client_Destroy`.
   - Per-instance pending async `PJRT_Event*` queue (`m_pending_events`) with deferred reclamation of temporary input and retired output `PJRT_Buffer*` handles, drained per-instance by `TPU::fence()` / `~TPUInternal()`, and across all active instances by `TPU::impl_static_fence()` and host-sync transfers (`DeepCopy`/`ZeroMemset`/`deallocate`).
 - `Kokkos_TPU_Error.hpp`: Internal helpers for `PJRT_Error*` formatting/destruction (`KOKKOS_IMPL_TPU_PJRT_SAFE_CALL`), `PJRT_Event*` await+destroy (`KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT`), and `PJRT_Buffer_Delete` + `PJRT_Buffer_Destroy`.
@@ -83,7 +83,7 @@
 2. **Completed (`90a5898e0`):** Async `PJRT_Event*` tracking and deferred buffer reclamation drained by `TPU::fence()`, `TPU::impl_static_fence()`, host-sync transfers, and teardown (`CoreUnitTest_TPU_Fence`).
 3. **Completed (`bbee25806`):** Multi-instance execution spaces (`TPURuntime` vs per-instance `TPUInternal`, `Kokkos::Experimental::partition_space`, independent `fence()` queues, `CoreUnitTest_TPU_PartitionSpace`).
 4. **Completed (`f0096a5e2`, `9c5742c7f`):** Pure-C++20 StableHLO tracing engine (`Kokkos_TPU_Trace.hpp`), `ParallelFor<RangePolicy, TPU>`, and `ParallelReduce<RangePolicy, TPU>` (`Sum`/`Prod`/`Max`/`Min`, `WorkTag`, sub-ranges, async device-View reductions).
-5. **Completed (`1b397c4dd` + Step 5b):** Enabled whitelisted upstream `CoreUnitTest_TPU_Core` (`DeepCopy_SameArgument`, `HostSharedPtr`, `ReducerCTADs`, `Timer`, `ViewBadAlloc`, `ViewCtorDimMatch`, `ViewCtorProp`), added `Kokkos_TPU_MDRangePolicy.hpp`, fixed `TPUSpace` `BadAlloc` error handling, and implemented native TPU `ViewFill` for `Kokkos::deep_copy(view, scalar)`.
+5. **Completed (`1b397c4dd`, `b7c1adf06`):** Enabled whitelisted upstream `CoreUnitTest_TPU_Core` (`DeepCopy_SameArgument`, `HostSharedPtr`, `ReducerCTADs`, `Timer`, `ViewBadAlloc`, `ViewCtorDimMatch`, `ViewCtorProp`), added `Kokkos_TPU_MDRangePolicy.hpp`, fixed `TPUSpace` `BadAlloc` error handling, and implemented native TPU `ViewFill` for `Kokkos::deep_copy(view, scalar)`.
 6. **Future Extensions:** `TeamPolicyInternal<TPU>` stub/contract (unlocking `TestConcepts` / `TestCommonPolicyConstructors`), ND `MDRangePolicy` tracing and `ViewCopy` (strided/layout-transposed `deep_copy`), `ParallelScan<RangePolicy, TPU>`, and multi-device / SPMD support.
 
 ### Key Commits on `tpu-dev`
@@ -99,6 +99,7 @@
 - `f0096a5e2`: Implement StableHLO tracing engine and `ParallelFor<RangePolicy, TPU>`
 - `9c5742c7f`: Implement `ParallelReduce<RangePolicy, TPU>` and reducers
 - `1b397c4dd`: Enable whitelisted upstream `CoreUnitTest_TPU_Core` and fix `TPUSpace` `BadAlloc`
+- `b7c1adf06`: Implement native TPU `ViewFill` for scalar `Kokkos::deep_copy(view, scalar)` and verify on TPU `v5e-1`
 
 ---
 
