@@ -90,7 +90,7 @@
 4. **Completed (`f0096a5e2`, `9c5742c7f`):** Pure-C++20 StableHLO tracing engine (`Kokkos_TPU_Trace.hpp`), `ParallelFor<RangePolicy, TPU>`, and `ParallelReduce<RangePolicy, TPU>` (`Sum`/`Prod`/`Max`/`Min`, `WorkTag`, sub-ranges, async device-View reductions).
 5. **Completed (`1b397c4dd`, `b7c1adf06`):** Enabled whitelisted upstream `CoreUnitTest_TPU_Core`, added `Kokkos_TPU_MDRangePolicy.hpp`, fixed `TPUSpace` `BadAlloc` error handling, and implemented native TPU `ViewFill` for `Kokkos::deep_copy(view, scalar)`.
 6. **Completed (`81510238a`):** Implemented `Kokkos_TPU_Team.hpp` (`TPUTeamMember` + `TeamPolicyInternal<TPU>`) and expanded `CoreUnitTest_TPU_Core` to 13 upstream suites (`CommonPolicyConstructors`, `Concepts`, `FunctorAnalysis`, `MDSpanConversion`, `SharedAlloc`, `ViewHooks`).
-7. **Completed (Step 7):** Implemented native `ParallelScan` and `ParallelScanWithTotal` (`Kokkos_TPU_ParallelScan_Range.hpp`, Hillis-Steele StableHLO prefix scan, 2-arg generic lambda + 3-arg host/async-device-View totals, `CoreUnitTest_TPU_ParallelScan`).
+7. **Completed (`05800be58`):** Implemented native `ParallelScan` and `ParallelScanWithTotal` (`Kokkos_TPU_ParallelScan_Range.hpp`, Hillis-Steele StableHLO prefix scan, 2-arg generic lambda + 3-arg host/async-device-View totals, `CoreUnitTest_TPU_ParallelScan`).
 8. **Step 8:** ND `MDRangePolicy` tracing and non-contiguous `ViewCopy` / `ViewFill` (`LayoutLeft` <-> `LayoutRight` transpose & strided subviews).
 9. **Step 9:** Richer tracing dtypes & ops (`bfloat16`, unsigned ints, `compare`/`select`, trig/math ops, `MinMax`/`MinLoc`/`MaxLoc` reducers, `dot_general`).
 10. **Step 10:** Kokkos Tools profiling hooks, bounded executable cache eviction, multi-device / SPMD readiness, and full `-DKokkos_ENABLE_TPU=OFF` Serial regression sweep.
@@ -110,6 +110,7 @@
 - `1b397c4dd`: Enable whitelisted upstream `CoreUnitTest_TPU_Core` and fix `TPUSpace` `BadAlloc`
 - `b7c1adf06`: Implement native TPU `ViewFill` for scalar `Kokkos::deep_copy(view, scalar)` and verify on TPU `v5e-1`
 - `81510238a`: Add `TeamPolicyInternal<TPU>` contract and expand `CoreUnitTest_TPU_Core` to 13 upstream suites
+- `05800be58`: Implement native `ParallelScan` via StableHLO Hillis-Steele prefix scan (`CoreUnitTest_TPU_ParallelScan`)
 
 ---
 
