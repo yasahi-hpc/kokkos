@@ -100,7 +100,7 @@
 6. **Completed (`81510238a`):** Implemented `Kokkos_TPU_Team.hpp` (`TPUTeamMember` + `TeamPolicyInternal<TPU>`) and expanded `CoreUnitTest_TPU_Core` to 13 upstream suites (`CommonPolicyConstructors`, `Concepts`, `FunctorAnalysis`, `MDSpanConversion`, `SharedAlloc`, `ViewHooks`).
 7. **Completed (`05800be58`):** Implemented native `ParallelScan` and `ParallelScanWithTotal` (`Kokkos_TPU_ParallelScan_Range.hpp`, Hillis-Steele StableHLO prefix scan, 2-arg generic lambda + 3-arg host/async-device-View totals, `CoreUnitTest_TPU_ParallelScan`).
 8. **Completed (`b13d7ac0e`, `cb60a4c39`):** Implemented native `ViewCopy` (zero-D2H StableHLO `transpose`/`convert` + strided fallback), fixed ND `PJRT_Buffer_ToHostBuffer` C-order `host_layout`, and generalized `Kokkos_TPU_Trace.hpp` + `Kokkos_TPU_MDRangePolicy.hpp` for rank 2..4 `MDRangePolicy` `ParallelFor` and `ParallelReduce` (`CoreUnitTest_TPU_MDRange`).
-9. **Completed (`51c7e1da1` + Step 9b):** Added `BF16` (`tpu_bfloat16_t`), `U32`, `U64`, `PRED` dtypes, branchless `compare`/`select`, math ops (`sin`/`cos`/`tanh`/`rsqrt`/`floor`/`ceil`/`pow`/`clamp`), intra-kernel read-after-write SSA forwarding, `MinMax`/`MinLoc`/`MaxLoc` reducers, and MXU `tpu_matmul`/`tpu_matvec` (`stablehlo.dot_general`).
+9. **Completed (`51c7e1da1`, `1f760a12d`):** Added `BF16` (`tpu_bfloat16_t`), `U32`, `U64`, `PRED` dtypes, branchless `compare`/`select`, math ops (`sin`/`cos`/`tanh`/`rsqrt`/`floor`/`ceil`/`pow`/`clamp`), intra-kernel read-after-write SSA forwarding, `MinMax`/`MinLoc`/`MaxLoc` reducers, and MXU `tpu_matmul`/`tpu_matvec` (`stablehlo.dot_general`).
 10. **Step 10:** Kokkos Tools profiling hooks, bounded executable cache eviction, multi-device / SPMD readiness, and full `-DKokkos_ENABLE_TPU=OFF` Serial regression sweep.
 
 ### Key Commits on `tpu-dev`
@@ -122,6 +122,7 @@
 - `b13d7ac0e`: Implement native `ViewCopy` (transpose/convert), strided `ViewFill`, and C-order PJRT D2H layout
 - `cb60a4c39`: Implement ND `MDRangePolicy` StableHLO tracing for `ParallelFor` and `ParallelReduce` (`CoreUnitTest_TPU_MDRange`)
 - `51c7e1da1`: Add `BF16`/`U32`/`U64`/`PRED` dtypes, `compare`/`select`, math ops, and read-after-write SSA forwarding (`CoreUnitTest_TPU_MathAndTypes`)
+- `1f760a12d`: Add `MinMax`/`MinLoc`/`MaxLoc` reducers and MXU `tpu_matmul`/`tpu_matvec` (`stablehlo.dot_general`)
 
 ---
 
