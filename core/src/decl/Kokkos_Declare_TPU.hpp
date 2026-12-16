@@ -9,8 +9,9 @@
 #include <TPU/Kokkos_TPU_Space.hpp>
 #include <TPU/Kokkos_TPU_DeepCopy.hpp>
 #include <TPU/Kokkos_TPU_ZeroMemset.hpp>
-#include <TPU/Kokkos_TPU_ParallelFor_Range.hpp>
 #include <TPU/Kokkos_TPU_StableHLO.hpp>
+#include <TPU/Kokkos_TPU_Trace.hpp>
+#include <TPU/Kokkos_TPU_ParallelFor_Range.hpp>
 #endif
 
 #endif  // KOKKOS_DECLARE_TPU_HPP

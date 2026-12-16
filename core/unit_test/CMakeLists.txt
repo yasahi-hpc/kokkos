@@ -836,6 +836,7 @@ if(Kokkos_ENABLE_TPU)
   kokkos_add_executable_and_test(CoreUnitTest_TPU_StableHLO SOURCES UnitTestMainInit.cpp tpu/TestTPU_StableHLO.cpp)
   kokkos_add_executable_and_test(CoreUnitTest_TPU_Fence SOURCES UnitTestMainInit.cpp tpu/TestTPU_Fence.cpp)
   kokkos_add_executable_and_test(CoreUnitTest_TPU_PartitionSpace SOURCES UnitTestMainInit.cpp tpu/TestTPU_PartitionSpace.cpp)
+  kokkos_add_executable_and_test(CoreUnitTest_TPU_ParallelFor SOURCES UnitTestMainInit.cpp tpu/TestTPU_ParallelFor.cpp)
 endif()
 
 set(DEFAULT_DEVICE_SOURCES
