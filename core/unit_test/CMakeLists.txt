@@ -841,19 +841,27 @@ if(Kokkos_ENABLE_TPU)
 
   # Whitelisted upstream Kokkos core unit tests validated on TPU
   # Notes on excluded tests:
-  # - Concepts / CommonPolicyConstructors: await TeamPolicyInternal<TPU>
-  # - RangePolicyConstructors: GTest threadsafe death tests re-exec child
-  #   processes that contend for single-process /dev/vfio/0
-  # - ViewResize / WithoutInitializing: test non-trivial C++ struct device
-  #   constructors and ND ViewCopy functors (not yet lowered to StableHLO)
+  # - RangePolicyConstructors / MDRangePolicyConstructors /
+  #   TeamPolicyConstructors / ViewLayoutStrideAssignment: GTest threadsafe
+  #   death tests re-exec child processes that contend for single-process
+  #   /dev/vfio/0
+  # - ExecSpacePartitioning / ViewEmptyRuntimeUnmanaged / ViewMove / ViewResize /
+  #   WithoutInitializing: invoke non-generic concrete C++ device functors or ND
+  #   ViewCopy (partitioning is tested in CoreUnitTest_TPU_PartitionSpace)
   set(TPU_UPSTREAM_TEST_NAMES
+      CommonPolicyConstructors
+      Concepts
       DeepCopy_SameArgument
+      FunctorAnalysis
       HostSharedPtr
+      MDSpanConversion
       ReducerCTADs
+      SharedAlloc
       Timer
       ViewBadAlloc
       ViewCtorDimMatch
       ViewCtorProp
+      ViewHooks
   )
   set(tpu_dir ${CMAKE_CURRENT_BINARY_DIR}/tpu)
   file(MAKE_DIRECTORY ${tpu_dir})
