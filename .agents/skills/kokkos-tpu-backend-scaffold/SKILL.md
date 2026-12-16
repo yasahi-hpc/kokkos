@@ -47,7 +47,7 @@ When introducing or extending `-DKokkos_ENABLE_TPU=ON`, update these exact files
    class TPUSpace;
    }  // namespace Kokkos::Experimental
    ```
-2. `core/src/decl/Kokkos_Declare_TPU.hpp` — Guard with `#if defined(KOKKOS_ENABLE_TPU)` and include `<TPU/Kokkos_TPU.hpp>`, `<TPU/Kokkos_TPU_Space.hpp>`, `<TPU/Kokkos_TPU_DeepCopy.hpp>`, `<TPU/Kokkos_TPU_ZeroMemset.hpp>`, `<TPU/Kokkos_TPU_ParallelFor_Range.hpp>`, etc.
+2. `core/src/decl/Kokkos_Declare_TPU.hpp` — Guard with `#if defined(KOKKOS_ENABLE_TPU)` and include `<TPU/Kokkos_TPU.hpp>`, `<TPU/Kokkos_TPU_Space.hpp>`, `<TPU/Kokkos_TPU_DeepCopy.hpp>`, `<TPU/Kokkos_TPU_ZeroMemset.hpp>`, `<TPU/Kokkos_TPU_ParallelFor_Range.hpp>`, `<TPU/Kokkos_TPU_StableHLO.hpp>`, etc.
 3. `core/src/Kokkos_Macros.hpp`:
    - Add `|| defined(KOKKOS_ENABLE_TPU)` to the `KOKKOS_ENABLE_ATOMICS_BYPASS` preprocessor error guard.
    - Add `(defined(KOKKOS_ENABLE_DEFAULT_DEVICE_TYPE_TPU) ? 1 : 0)` to the exclusivity check.
@@ -59,10 +59,11 @@ When introducing or extending `-DKokkos_ENABLE_TPU=ON`, update these exact files
 5. `core/src/impl/Kokkos_Profiling_Interface.hpp`:
    - Add `TPU` before `Unknown` in `enum struct DeviceType` and map its integer value in `devicetype_from_uint32t`.
 6. `core/src/impl/Kokkos_Core.cpp`:
-   - Add `#elif defined(KOKKOS_ENABLE_TPU)` branches in `num_devices()` / `device_id()` as PJRT device enumeration is implemented.
+   - In `get_device_count()`, add `#elif defined(KOKKOS_ENABLE_TPU)` returning `Kokkos::Experimental::TPU::impl_num_devices()`.
+   - In `Kokkos::device_id()`, add `#elif defined(KOKKOS_ENABLE_TPU)` setting `int device = Experimental::TPU().tpu_device();`.
 
 ### 3. `core/src/TPU/` File Layout & Compile-Time Contracts
-Mirror `core/src/HIP/` and `core/src/NextSilicon/`:
+Implemented layout under `core/src/TPU/` (mirroring `core/src/HIP/`, `core/src/OpenACC/`, and `core/src/NextSilicon/`):
 - `Kokkos_TPU.hpp` / `Kokkos_TPU.cpp` — `Kokkos::Experimental::TPU` ExecutionSpace + `Tools::Experimental::DeviceTypeTraits<Experimental::TPU>` + factory registration:
   ```cpp
   namespace Kokkos::Impl {
@@ -70,15 +71,18 @@ Mirror `core/src/HIP/` and `core/src/NextSilicon/`:
       initialize_space_factory<Experimental::TPU>("190_TPU");
   }
   ```
-- `Kokkos_TPU_Instance.hpp` / `Kokkos_TPU_Instance.cpp` — `Impl::TPUInternal` holding `dlopen` handle, `const PJRT_Api*`, `PJRT_Client*`, addressable `PJRT_Device*`, and synchronization state.
-- `Kokkos_TPU_Space.hpp` / `Kokkos_TPU_Space.cpp` — `Kokkos::Experimental::TPUSpace`, `SharedAllocationRecord<Experimental::TPUSpace, void>`, and `MemorySpaceAccess` specializations (`HostSpace` <-> `TPUSpace`: `accessible = false`, `assignable = false`; `TPUSpace` <-> `TPUSpace`: `accessible = true`, `assignable = true`).
-- `Kokkos_TPU_DeepCopy.hpp` / `Kokkos_TPU_DeepCopy.cpp` — `Impl::DeepCopy` specializations (`HostSpace` <-> `TPUSpace`, `TPUSpace` <-> `TPUSpace`).
-- `Kokkos_TPU_Error.hpp` — `PJRT_Error*` checking macro that extracts message/code, destroys `PJRT_Error*`, and calls `Kokkos::Impl::throw_runtime_exception(...)`.
-- `Kokkos_TPU_ZeroMemset.hpp`, `Kokkos_TPU_ParallelFor_Range.hpp`, etc.
+- `Kokkos_TPU_Instance.hpp` / `Kokkos_TPU_Instance.cpp` — `Impl::TPUInternal` managing process-wide `dlopen` of `libtpu.so` (`std::call_once` + `PJRT_Plugin_Initialize`, kept open for process lifetime), `const PJRT_Api*`, `PJRT_Client*`, addressable `PJRT_Device*`, a mutex-protected synthetic 256B-aligned HBM `U8` allocation registry (`m_allocations`), and a `PJRT_LoadedExecutable*` compile cache (`m_executable_cache`). Destroys all buffers and cached executables **before** `PJRT_Client_Destroy`.
+- `Kokkos_TPU_Space.hpp` / `Kokkos_TPU_Space.cpp` — `Kokkos::Experimental::TPUSpace` and `MemorySpaceAccess` specializations (`HostSpace` <-> `TPUSpace`: `accessible = false`, `assignable = false`; `TPUSpace` <-> `TPUSpace`: `accessible = true`, `assignable = true`).
+- `Kokkos_TPU_SharedAllocationRecord.cpp` — Explicit instantiation via `KOKKOS_IMPL_HOST_INACCESSIBLE_SHARED_ALLOCATION_RECORD_EXPLICIT_INSTANTIATION(Kokkos::Experimental::TPUSpace)` (required because `TPUSpace` is host-inaccessible).
+- `Kokkos_TPU_DeepCopy.hpp` / `Kokkos_TPU_DeepCopy.cpp` — All 6 `Impl::DeepCopy` specializations (`HostSpace` <-> `TPUSpace`, `TPUSpace` <-> `TPUSpace`, for `TPU` and generic `ExecutionSpace`).
+- `Kokkos_TPU_ZeroMemset.hpp` — `Impl::ZeroMemset<Experimental::TPU>` used by default-initialized `Kokkos::View<T*, TPUSpace>`.
+- `Kokkos_TPU_ParallelFor_Range.hpp` — `Impl::ParallelFor<Functor, RangePolicy<Traits...>, Experimental::TPU>` (required at compile time for `Kokkos::deep_copy(View, View)` because `core/src/Kokkos_CopyViews.hpp` instantiates `ParallelFor<ViewCopy, RangePolicy<TPU>, TPU>` even on the contiguous `DeepCopy` path).
+- `Kokkos_TPU_StableHLO.hpp` / `Kokkos_TPU_StableHLO.cpp` — `TPUDtype`, `TPUTensorArg`, and `tpu_execute_stablehlo(...)` (keeping `xla/pjrt/c/pjrt_c_api.h` private to `.cpp` files).
+- `Kokkos_TPU_Error.hpp` — Internal `.cpp`-only helpers for `PJRT_Error*` checking/destruction (`KOKKOS_IMPL_TPU_PJRT_SAFE_CALL`), `PJRT_Event*` await+destroy (`KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT`), and `PJRT_Buffer_Delete` + `PJRT_Buffer_Destroy`.
 
 **Mandatory `ExecSpaceManager` static_assert contract** (`core/src/impl/Kokkos_ExecSpaceManager.hpp`):
 - `TPU` must be regular (default-constructible, copy/move constructible & assignable, `==` and `!=`).
-- `sizeof(Kokkos::Experimental::TPU) <= 2 * sizeof(void*)` — store state via `Kokkos::Impl::HostSharedPtr<Impl::TPUInternal>` (just like `HIP` and `Serial`).
+- `sizeof(Kokkos::Experimental::TPU) <= 2 * sizeof(void*)` — store state via `Kokkos::Impl::HostSharedPtr<Impl::TPUInternal>` (note: `HostSharedPtr` does not define `operator!=(nullptr_t)`; check `.get() != nullptr`).
 - Member typedefs: `execution_space`, `memory_space`, `device_type`, `array_layout`, `size_type` (unsigned), `index_type` (`std::make_signed_t<size_type>`), `scratch_memory_space`.
 - Methods: `impl_initialize(InitializationSettings const&)`, `impl_finalize()`, `fence(std::string const& = ...) const`, `impl_static_fence(std::string const&)`, `print_configuration(std::ostream&, bool = false) const`, `concurrency() const -> int`, `static const char* name()`.
 
@@ -91,9 +95,12 @@ Every new `.hpp`, `.cpp`, and `.cmake` file must begin with the Kokkos SPDX head
 Keep `#ifndef KOKKOS_IMPL_PUBLIC_INCLUDE` guards consistent with `core/src/Serial/Kokkos_Serial.hpp`.
 
 ### 5. Unit Test Registration
-When adding unit tests under `core/unit_test/`:
-- Create `core/unit_test/category_files/TestTPU_Category.hpp` with `#define TEST_CATEGORY_NUMBER 10` (next free ID after `NextSilicon` = 9) and `#define TEST_EXECSPACE Kokkos::Experimental::TPU`.
-- Add `KOKKOS_TPU_FEATURE_LEVEL` and `KOKKOS_TPU_NAME Experimental::TPU` in `core/unit_test/CMakeLists.txt`, or add dedicated `core/unit_test/tpu/TestTPU_*.cpp` targets using `kokkos_add_executable_and_test`.
+Active TPU unit tests under `core/unit_test/`:
+- `core/unit_test/category_files/TestTPU_Category.hpp` (`TEST_CATEGORY_NUMBER 10`, `TEST_EXECSPACE Kokkos::Experimental::TPU`).
+- `core/unit_test/CMakeLists.txt` defines `KOKKOS_TPU_FEATURE_LEVEL 1`, `KOKKOS_TPU_NAME Experimental::TPU`, and dedicated `if(Kokkos_ENABLE_TPU)` targets:
+  - `CoreUnitTest_TPU_Init` (`UnitTestMain.cpp` + `tpu/TestTPU_Init.cpp`)
+  - `CoreUnitTest_TPU_Memory` (`UnitTestMainInit.cpp` + `tpu/TestTPU_Memory.cpp`)
+  - `CoreUnitTest_TPU_StableHLO` (`UnitTestMainInit.cpp` + `tpu/TestTPU_StableHLO.cpp`)
 
 ## Verification Commands
 1. Verify all new files have SPDX headers and clean formatting:
