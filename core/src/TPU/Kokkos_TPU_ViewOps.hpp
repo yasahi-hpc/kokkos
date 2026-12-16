@@ -60,8 +60,11 @@ template <class T>
 constexpr bool is_stablehlo_dtype_v =
     std::is_same_v<std::remove_cv_t<T>, float> ||
     std::is_same_v<std::remove_cv_t<T>, double> ||
+    std::is_same_v<std::remove_cv_t<T>, Kokkos::Experimental::tpu_bfloat16_t> ||
     std::is_same_v<std::remove_cv_t<T>, int32_t> ||
-    std::is_same_v<std::remove_cv_t<T>, int64_t>;
+    std::is_same_v<std::remove_cv_t<T>, uint32_t> ||
+    std::is_same_v<std::remove_cv_t<T>, int64_t> ||
+    std::is_same_v<std::remove_cv_t<T>, uint64_t>;
 
 template <class ViewType>
 bool compute_contiguous_memory_order(ViewType const& view,

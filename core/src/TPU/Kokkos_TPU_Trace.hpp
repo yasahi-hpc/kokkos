@@ -35,27 +35,64 @@ struct TPUDtypeTraits;
 
 template <>
 struct TPUDtypeTraits<float> {
-  static constexpr TPUDtype dtype = TPUDtype::F32;
-  static constexpr const char* mlir_type = "f32";
+  static constexpr TPUDtype dtype           = TPUDtype::F32;
+  static constexpr const char* mlir_type    = "f32";
+  static constexpr const char* compare_kind = "FLOAT";
 };
 
 template <>
 struct TPUDtypeTraits<double> {
-  static constexpr TPUDtype dtype = TPUDtype::F64;
-  static constexpr const char* mlir_type = "f64";
+  static constexpr TPUDtype dtype           = TPUDtype::F64;
+  static constexpr const char* mlir_type    = "f64";
+  static constexpr const char* compare_kind = "FLOAT";
+};
+
+template <>
+struct TPUDtypeTraits<tpu_bfloat16_t> {
+  static constexpr TPUDtype dtype           = TPUDtype::BF16;
+  static constexpr const char* mlir_type    = "bf16";
+  static constexpr const char* compare_kind = "FLOAT";
 };
 
 template <>
 struct TPUDtypeTraits<int32_t> {
-  static constexpr TPUDtype dtype = TPUDtype::S32;
-  static constexpr const char* mlir_type = "i32";
+  static constexpr TPUDtype dtype           = TPUDtype::S32;
+  static constexpr const char* mlir_type    = "i32";
+  static constexpr const char* compare_kind = "SIGNED";
+};
+
+template <>
+struct TPUDtypeTraits<uint32_t> {
+  static constexpr TPUDtype dtype           = TPUDtype::U32;
+  static constexpr const char* mlir_type    = "ui32";
+  static constexpr const char* compare_kind = "UNSIGNED";
 };
 
 template <>
 struct TPUDtypeTraits<int64_t> {
-  static constexpr TPUDtype dtype = TPUDtype::S64;
-  static constexpr const char* mlir_type = "i64";
+  static constexpr TPUDtype dtype           = TPUDtype::S64;
+  static constexpr const char* mlir_type    = "i64";
+  static constexpr const char* compare_kind = "SIGNED";
 };
+
+template <>
+struct TPUDtypeTraits<uint64_t> {
+  static constexpr TPUDtype dtype           = TPUDtype::U64;
+  static constexpr const char* mlir_type    = "ui64";
+  static constexpr const char* compare_kind = "UNSIGNED";
+};
+
+template <>
+struct TPUDtypeTraits<bool> {
+  static constexpr TPUDtype dtype           = TPUDtype::PRED;
+  static constexpr const char* mlir_type    = "i1";
+  static constexpr const char* compare_kind = "UNSIGNED";
+};
+
+template <class S>
+inline constexpr bool is_tpu_scalar_arg_v =
+    std::is_arithmetic_v<std::remove_cv_t<S>> ||
+    std::is_same_v<std::remove_cv_t<S>, tpu_bfloat16_t>;
 
 enum class TPUReduceOp {
   Add,
@@ -92,6 +129,14 @@ inline std::string tpu_reduce_init_literal(TPUDtype dtype, TPUReduceOp op) {
         case TPUReduceOp::Minimum: return "0x7FF0000000000000";
       }
       break;
+    case TPUDtype::BF16:
+      switch (op) {
+        case TPUReduceOp::Add: return "0.000000e+00";
+        case TPUReduceOp::Multiply: return "1.000000e+00";
+        case TPUReduceOp::Maximum: return "0xFF80";
+        case TPUReduceOp::Minimum: return "0x7F80";
+      }
+      break;
     case TPUDtype::S32:
       switch (op) {
         case TPUReduceOp::Add: return "0";
@@ -100,12 +145,28 @@ inline std::string tpu_reduce_init_literal(TPUDtype dtype, TPUReduceOp op) {
         case TPUReduceOp::Minimum: return "2147483647";
       }
       break;
+    case TPUDtype::U32:
+      switch (op) {
+        case TPUReduceOp::Add: return "0";
+        case TPUReduceOp::Multiply: return "1";
+        case TPUReduceOp::Maximum: return "0";
+        case TPUReduceOp::Minimum: return "4294967295";
+      }
+      break;
     case TPUDtype::S64:
       switch (op) {
         case TPUReduceOp::Add: return "0";
         case TPUReduceOp::Multiply: return "1";
         case TPUReduceOp::Maximum: return "-9223372036854775808";
         case TPUReduceOp::Minimum: return "9223372036854775807";
+      }
+      break;
+    case TPUDtype::U64:
+      switch (op) {
+        case TPUReduceOp::Add: return "0";
+        case TPUReduceOp::Multiply: return "1";
+        case TPUReduceOp::Maximum: return "0";
+        case TPUReduceOp::Minimum: return "18446744073709551615";
       }
       break;
     default: break;
@@ -175,6 +236,14 @@ class TPUTraceBuilder {
   std::string get_or_add_nd_view_input(void* ptr, TPUDtype dtype,
                                        const char* elem_type,
                                        std::vector<int64_t> const& mem_dims) {
+    // Forward intra-kernel read-after-write SSA values if this exact view was
+    // already written earlier in the same traced kernel.
+    for (size_t i = 0; i < m_outputs.size(); ++i) {
+      if (!m_outputs[i].is_host && m_outputs[i].ptr == ptr &&
+          m_outputs[i].dtype == dtype && m_outputs[i].dims == mem_dims) {
+        return m_output_ssas[i];
+      }
+    }
     for (size_t i = 0; i < m_inputs.size(); ++i) {
       if (!m_inputs[i].is_host && m_inputs[i].ptr == ptr &&
           m_inputs[i].dtype == dtype && m_inputs[i].dims == mem_dims) {
@@ -254,6 +323,49 @@ class TPUTraceBuilder {
     const std::string out = next_ssa();
     emit_line(out + " = stablehlo." + op + " " + lhs_ssa + ", " + rhs_ssa +
               " : " + work_tensor_type(elem_type));
+    return out;
+  }
+
+  std::string emit_compare(const char* direction, std::string const& lhs_ssa,
+                           std::string const& rhs_ssa, const char* elem_type,
+                           const char* compare_kind) {
+    const std::string out = next_ssa();
+    const std::string ty  = work_tensor_type(elem_type);
+    emit_line(out + " = stablehlo.compare " + direction + ", " + lhs_ssa +
+              ", " + rhs_ssa + ", " + compare_kind + " : (" + ty + ", " + ty +
+              ") -> " + work_tensor_type("i1"));
+    return out;
+  }
+
+  std::string emit_select(std::string const& cond_ssa,
+                          std::string const& true_ssa,
+                          std::string const& false_ssa, const char* elem_type) {
+    const std::string out = next_ssa();
+    const std::string ty  = work_tensor_type(elem_type);
+    emit_line(out + " = stablehlo.select " + cond_ssa + ", " + true_ssa + ", " +
+              false_ssa + " : " + work_tensor_type("i1") + ", " + ty);
+    return out;
+  }
+
+  std::string emit_convert(std::string const& in_ssa,
+                           const char* src_elem_type,
+                           const char* dst_elem_type) {
+    if (std::string(src_elem_type) == std::string(dst_elem_type)) {
+      return in_ssa;
+    }
+    const std::string out = next_ssa();
+    emit_line(out + " = stablehlo.convert " + in_ssa + " : (" +
+              work_tensor_type(src_elem_type) + ") -> " +
+              work_tensor_type(dst_elem_type));
+    return out;
+  }
+
+  std::string emit_clamp(std::string const& min_ssa,
+                         std::string const& operand_ssa,
+                         std::string const& max_ssa, const char* elem_type) {
+    const std::string out = next_ssa();
+    emit_line(out + " = stablehlo.clamp " + min_ssa + ", " + operand_ssa +
+              ", " + max_ssa + " : " + work_tensor_type(elem_type));
     return out;
   }
 
@@ -639,37 +751,134 @@ TPUExpr<T> operator/(TPUExpr<T> const& a, TPUExpr<T> const& b) {
   return make_tpu_binary("divide", a, b);
 }
 
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator+(S s, TPUExpr<T> const& b) {
   return TPUExpr<T>(b.builder(), b.builder()->add_scalar_broadcast(static_cast<T>(s))) + b;
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator+(TPUExpr<T> const& a, S s) {
   return a + TPUExpr<T>(a.builder(), a.builder()->add_scalar_broadcast(static_cast<T>(s)));
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator-(S s, TPUExpr<T> const& b) {
   return TPUExpr<T>(b.builder(), b.builder()->add_scalar_broadcast(static_cast<T>(s))) - b;
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator-(TPUExpr<T> const& a, S s) {
   return a - TPUExpr<T>(a.builder(), a.builder()->add_scalar_broadcast(static_cast<T>(s)));
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator*(S s, TPUExpr<T> const& b) {
   return TPUExpr<T>(b.builder(), b.builder()->add_scalar_broadcast(static_cast<T>(s))) * b;
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator*(TPUExpr<T> const& a, S s) {
   return a * TPUExpr<T>(a.builder(), a.builder()->add_scalar_broadcast(static_cast<T>(s)));
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator/(S s, TPUExpr<T> const& b) {
   return TPUExpr<T>(b.builder(), b.builder()->add_scalar_broadcast(static_cast<T>(s))) / b;
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator/(TPUExpr<T> const& a, S s) {
   return a / TPUExpr<T>(a.builder(), a.builder()->add_scalar_broadcast(static_cast<T>(s)));
+}
+
+// Comparison and logical predicate operators on TPUExpr<T> -> TPUExpr<bool>.
+template <class T>
+TPUExpr<bool> make_tpu_compare(const char* dir, TPUExpr<T> const& lhs,
+                               TPUExpr<T> const& rhs) {
+  return TPUExpr<bool>(
+      lhs.builder(),
+      lhs.builder()->emit_compare(dir, lhs.ssa(), rhs.ssa(),
+                                  TPUDtypeTraits<T>::mlir_type,
+                                  TPUDtypeTraits<T>::compare_kind));
+}
+
+template <class T>
+TPUExpr<bool> operator<(TPUExpr<T> const& a, TPUExpr<T> const& b) {
+  return make_tpu_compare("LT", a, b);
+}
+template <class T>
+TPUExpr<bool> operator<=(TPUExpr<T> const& a, TPUExpr<T> const& b) {
+  return make_tpu_compare("LE", a, b);
+}
+template <class T>
+TPUExpr<bool> operator>(TPUExpr<T> const& a, TPUExpr<T> const& b) {
+  return make_tpu_compare("GT", a, b);
+}
+template <class T>
+TPUExpr<bool> operator>=(TPUExpr<T> const& a, TPUExpr<T> const& b) {
+  return make_tpu_compare("GE", a, b);
+}
+template <class T>
+TPUExpr<bool> operator==(TPUExpr<T> const& a, TPUExpr<T> const& b) {
+  return make_tpu_compare("EQ", a, b);
+}
+template <class T>
+TPUExpr<bool> operator!=(TPUExpr<T> const& a, TPUExpr<T> const& b) {
+  return make_tpu_compare("NE", a, b);
+}
+
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
+TPUExpr<bool> operator<(TPUExpr<T> const& a, S s) {
+  return a < TPUExpr<T>(a.builder(), a.builder()->add_scalar_broadcast(static_cast<T>(s)));
+}
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
+TPUExpr<bool> operator<(S s, TPUExpr<T> const& b) {
+  return TPUExpr<T>(b.builder(), b.builder()->add_scalar_broadcast(static_cast<T>(s))) < b;
+}
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
+TPUExpr<bool> operator<=(TPUExpr<T> const& a, S s) {
+  return a <= TPUExpr<T>(a.builder(), a.builder()->add_scalar_broadcast(static_cast<T>(s)));
+}
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
+TPUExpr<bool> operator<=(S s, TPUExpr<T> const& b) {
+  return TPUExpr<T>(b.builder(), b.builder()->add_scalar_broadcast(static_cast<T>(s))) <= b;
+}
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
+TPUExpr<bool> operator>(TPUExpr<T> const& a, S s) {
+  return a > TPUExpr<T>(a.builder(), a.builder()->add_scalar_broadcast(static_cast<T>(s)));
+}
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
+TPUExpr<bool> operator>(S s, TPUExpr<T> const& b) {
+  return TPUExpr<T>(b.builder(), b.builder()->add_scalar_broadcast(static_cast<T>(s))) > b;
+}
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
+TPUExpr<bool> operator>=(TPUExpr<T> const& a, S s) {
+  return a >= TPUExpr<T>(a.builder(), a.builder()->add_scalar_broadcast(static_cast<T>(s)));
+}
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
+TPUExpr<bool> operator>=(S s, TPUExpr<T> const& b) {
+  return TPUExpr<T>(b.builder(), b.builder()->add_scalar_broadcast(static_cast<T>(s))) >= b;
+}
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
+TPUExpr<bool> operator==(TPUExpr<T> const& a, S s) {
+  return a == TPUExpr<T>(a.builder(), a.builder()->add_scalar_broadcast(static_cast<T>(s)));
+}
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
+TPUExpr<bool> operator==(S s, TPUExpr<T> const& b) {
+  return TPUExpr<T>(b.builder(), b.builder()->add_scalar_broadcast(static_cast<T>(s))) == b;
+}
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
+TPUExpr<bool> operator!=(TPUExpr<T> const& a, S s) {
+  return a != TPUExpr<T>(a.builder(), a.builder()->add_scalar_broadcast(static_cast<T>(s)));
+}
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
+TPUExpr<bool> operator!=(S s, TPUExpr<T> const& b) {
+  return TPUExpr<T>(b.builder(), b.builder()->add_scalar_broadcast(static_cast<T>(s))) != b;
+}
+
+inline TPUExpr<bool> operator&&(TPUExpr<bool> const& a,
+                                TPUExpr<bool> const& b) {
+  return make_tpu_binary("and", a, b);
+}
+inline TPUExpr<bool> operator||(TPUExpr<bool> const& a,
+                                TPUExpr<bool> const& b) {
+  return make_tpu_binary("or", a, b);
+}
+inline TPUExpr<bool> operator!(TPUExpr<bool> const& a) {
+  return TPUExpr<bool>(a.builder(), a.builder()->emit_unary("not", a.ssa(), "i1"));
 }
 
 class TPUTraceScanAccumAny;
@@ -740,7 +949,7 @@ class TPUViewElementProxy {
     return *this;
   }
 
-  template <class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+  template <class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
   TPUViewElementProxy const& operator=(S scalar) const {
     return (*this = TPUExpr<T>(
                 m_builder,
@@ -767,11 +976,11 @@ class TPUViewElementProxy {
     return (*this = read_expr() / rhs);
   }
 
-  template <class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+  template <class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
   TPUViewElementProxy const& operator+=(S s) const {
     return (*this = read_expr() + s);
   }
-  template <class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+  template <class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
   TPUViewElementProxy const& operator*=(S s) const {
     return (*this = read_expr() * s);
   }
@@ -829,11 +1038,11 @@ template <class T>
 TPUExpr<T> operator+(TPUExpr<T> const& a, TPUViewElementProxy<T> const& b) {
   return a + b.read_expr();
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator+(S s, TPUViewElementProxy<T> const& b) {
   return s + b.read_expr();
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator+(TPUViewElementProxy<T> const& a, S s) {
   return a.read_expr() + s;
 }
@@ -851,11 +1060,11 @@ template <class T>
 TPUExpr<T> operator-(TPUExpr<T> const& a, TPUViewElementProxy<T> const& b) {
   return a - b.read_expr();
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator-(S s, TPUViewElementProxy<T> const& b) {
   return s - b.read_expr();
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator-(TPUViewElementProxy<T> const& a, S s) {
   return a.read_expr() - s;
 }
@@ -873,11 +1082,11 @@ template <class T>
 TPUExpr<T> operator*(TPUExpr<T> const& a, TPUViewElementProxy<T> const& b) {
   return a * b.read_expr();
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator*(S s, TPUViewElementProxy<T> const& b) {
   return s * b.read_expr();
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator*(TPUViewElementProxy<T> const& a, S s) {
   return a.read_expr() * s;
 }
@@ -895,14 +1104,50 @@ template <class T>
 TPUExpr<T> operator/(TPUExpr<T> const& a, TPUViewElementProxy<T> const& b) {
   return a / b.read_expr();
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator/(S s, TPUViewElementProxy<T> const& b) {
   return s / b.read_expr();
 }
-template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+template <class T, class S, std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>
 TPUExpr<T> operator/(TPUViewElementProxy<T> const& a, S s) {
   return a.read_expr() / s;
 }
+
+// Proxy comparison operators -> TPUExpr<bool>.
+#define KOKKOS_IMPL_TPU_PROXY_CMP_OP(OP)                                      \
+  template <class T>                                                          \
+  TPUExpr<bool> operator OP(TPUViewElementProxy<T> const& a,                  \
+                            TPUViewElementProxy<T> const& b) {                \
+    return a.read_expr() OP b.read_expr();                                    \
+  }                                                                           \
+  template <class T>                                                          \
+  TPUExpr<bool> operator OP(TPUViewElementProxy<T> const& a,                  \
+                            TPUExpr<T> const& b) {                            \
+    return a.read_expr() OP b;                                                \
+  }                                                                           \
+  template <class T>                                                          \
+  TPUExpr<bool> operator OP(TPUExpr<T> const& a,                              \
+                            TPUViewElementProxy<T> const& b) {                \
+    return a OP b.read_expr();                                                \
+  }                                                                           \
+  template <class T, class S,                                                 \
+            std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>                \
+  TPUExpr<bool> operator OP(TPUViewElementProxy<T> const& a, S s) {           \
+    return a.read_expr() OP s;                                                \
+  }                                                                           \
+  template <class T, class S,                                                 \
+            std::enable_if_t<is_tpu_scalar_arg_v<S>, int> = 0>                \
+  TPUExpr<bool> operator OP(S s, TPUViewElementProxy<T> const& b) {           \
+    return s OP b.read_expr();                                                \
+  }
+
+KOKKOS_IMPL_TPU_PROXY_CMP_OP(<)
+KOKKOS_IMPL_TPU_PROXY_CMP_OP(<=)
+KOKKOS_IMPL_TPU_PROXY_CMP_OP(>)
+KOKKOS_IMPL_TPU_PROXY_CMP_OP(>=)
+KOKKOS_IMPL_TPU_PROXY_CMP_OP(==)
+KOKKOS_IMPL_TPU_PROXY_CMP_OP(!=)
+#undef KOKKOS_IMPL_TPU_PROXY_CMP_OP
 
 template <class T>
 class TPUTraceAccum {
@@ -1724,6 +1969,162 @@ template <class T>
 Impl::TPUExpr<T> tpu_min(Impl::TPUViewElementProxy<T> const& a,
                          Impl::TPUTraceAccum<T>& accum) {
   return tpu_min(accum, a.read_expr());
+}
+
+// Explicit dtype cast for traced expressions / view proxies.
+template <class DstT, class SrcT>
+Impl::TPUExpr<DstT> tpu_cast(Impl::TPUExpr<SrcT> const& x) {
+  return Impl::TPUExpr<DstT>(
+      x.builder(),
+      x.builder()->emit_convert(x.ssa(), Impl::TPUDtypeTraits<SrcT>::mlir_type,
+                                Impl::TPUDtypeTraits<DstT>::mlir_type));
+}
+template <class DstT, class SrcT>
+Impl::TPUExpr<DstT> tpu_cast(Impl::TPUViewElementProxy<SrcT> const& x) {
+  return tpu_cast<DstT>(x.read_expr());
+}
+
+// Branchless elementwise select (stablehlo.select).
+template <class T>
+Impl::TPUExpr<T> tpu_select(Impl::TPUExpr<bool> const& cond,
+                            Impl::TPUExpr<T> const& t_val,
+                            Impl::TPUExpr<T> const& f_val) {
+  return Impl::TPUExpr<T>(
+      cond.builder(),
+      cond.builder()->emit_select(cond.ssa(), t_val.ssa(), f_val.ssa(),
+                                  Impl::TPUDtypeTraits<T>::mlir_type));
+}
+template <class T>
+Impl::TPUExpr<T> tpu_select(Impl::TPUExpr<bool> const& cond,
+                            Impl::TPUViewElementProxy<T> const& t_val,
+                            Impl::TPUViewElementProxy<T> const& f_val) {
+  return tpu_select(cond, t_val.read_expr(), f_val.read_expr());
+}
+template <class T>
+Impl::TPUExpr<T> tpu_select(Impl::TPUExpr<bool> const& cond,
+                            Impl::TPUViewElementProxy<T> const& t_val,
+                            Impl::TPUExpr<T> const& f_val) {
+  return tpu_select(cond, t_val.read_expr(), f_val);
+}
+template <class T>
+Impl::TPUExpr<T> tpu_select(Impl::TPUExpr<bool> const& cond,
+                            Impl::TPUExpr<T> const& t_val,
+                            Impl::TPUViewElementProxy<T> const& f_val) {
+  return tpu_select(cond, t_val, f_val.read_expr());
+}
+template <class T, class S,
+          std::enable_if_t<Impl::is_tpu_scalar_arg_v<S>, int> = 0>
+Impl::TPUExpr<T> tpu_select(Impl::TPUExpr<bool> const& cond,
+                            Impl::TPUExpr<T> const& t_val, S f_scalar) {
+  return tpu_select(
+      cond, t_val,
+      Impl::TPUExpr<T>(cond.builder(), cond.builder()->add_scalar_broadcast(
+                                           static_cast<T>(f_scalar))));
+}
+template <class T, class S,
+          std::enable_if_t<Impl::is_tpu_scalar_arg_v<S>, int> = 0>
+Impl::TPUExpr<T> tpu_select(Impl::TPUExpr<bool> const& cond, S t_scalar,
+                            Impl::TPUExpr<T> const& f_val) {
+  return tpu_select(
+      cond,
+      Impl::TPUExpr<T>(cond.builder(), cond.builder()->add_scalar_broadcast(
+                                           static_cast<T>(t_scalar))),
+      f_val);
+}
+template <class T, class S,
+          std::enable_if_t<Impl::is_tpu_scalar_arg_v<S>, int> = 0>
+Impl::TPUExpr<T> tpu_select(Impl::TPUExpr<bool> const& cond,
+                            Impl::TPUViewElementProxy<T> const& t_val,
+                            S f_scalar) {
+  return tpu_select(cond, t_val.read_expr(), f_scalar);
+}
+template <class T, class S,
+          std::enable_if_t<Impl::is_tpu_scalar_arg_v<S>, int> = 0>
+Impl::TPUExpr<T> tpu_select(Impl::TPUExpr<bool> const& cond, S t_scalar,
+                            Impl::TPUViewElementProxy<T> const& f_val) {
+  return tpu_select(cond, t_scalar, f_val.read_expr());
+}
+template <class T, std::enable_if_t<Impl::is_tpu_scalar_arg_v<T>, int> = 0>
+Impl::TPUExpr<T> tpu_select(Impl::TPUExpr<bool> const& cond, T t_scalar,
+                            T f_scalar) {
+  auto* b = cond.builder();
+  return tpu_select(cond, Impl::TPUExpr<T>(b, b->add_scalar_broadcast(t_scalar)),
+                    Impl::TPUExpr<T>(b, b->add_scalar_broadcast(f_scalar)));
+}
+
+// Additional StableHLO math ops.
+#define KOKKOS_IMPL_TPU_UNARY_MATH(FN_NAME, STABLEHLO_OP)                      \
+  template <class T>                                                           \
+  Impl::TPUExpr<T> FN_NAME(Impl::TPUExpr<T> const& x) {                        \
+    return Impl::TPUExpr<T>(                                                   \
+        x.builder(),                                                           \
+        x.builder()->emit_unary(STABLEHLO_OP, x.ssa(),                         \
+                                Impl::TPUDtypeTraits<T>::mlir_type));          \
+  }                                                                            \
+  template <class T>                                                           \
+  Impl::TPUExpr<T> FN_NAME(Impl::TPUViewElementProxy<T> const& x) {            \
+    return FN_NAME(x.read_expr());                                             \
+  }
+
+KOKKOS_IMPL_TPU_UNARY_MATH(tpu_sin, "sine")
+KOKKOS_IMPL_TPU_UNARY_MATH(tpu_cos, "cosine")
+KOKKOS_IMPL_TPU_UNARY_MATH(tpu_tanh, "tanh")
+KOKKOS_IMPL_TPU_UNARY_MATH(tpu_rsqrt, "rsqrt")
+KOKKOS_IMPL_TPU_UNARY_MATH(tpu_floor, "floor")
+KOKKOS_IMPL_TPU_UNARY_MATH(tpu_ceil, "ceil")
+#undef KOKKOS_IMPL_TPU_UNARY_MATH
+
+template <class T>
+Impl::TPUExpr<T> tpu_pow(Impl::TPUExpr<T> const& base,
+                         Impl::TPUExpr<T> const& exp) {
+  return Impl::make_tpu_binary("power", base, exp);
+}
+template <class T>
+Impl::TPUExpr<T> tpu_pow(Impl::TPUViewElementProxy<T> const& base,
+                         Impl::TPUViewElementProxy<T> const& exp) {
+  return tpu_pow(base.read_expr(), exp.read_expr());
+}
+template <class T, class S,
+          std::enable_if_t<Impl::is_tpu_scalar_arg_v<S>, int> = 0>
+Impl::TPUExpr<T> tpu_pow(Impl::TPUExpr<T> const& base, S exp_scalar) {
+  return tpu_pow(
+      base, Impl::TPUExpr<T>(base.builder(),
+                             base.builder()->add_scalar_broadcast(
+                                 static_cast<T>(exp_scalar))));
+}
+template <class T, class S,
+          std::enable_if_t<Impl::is_tpu_scalar_arg_v<S>, int> = 0>
+Impl::TPUExpr<T> tpu_pow(Impl::TPUViewElementProxy<T> const& base,
+                         S exp_scalar) {
+  return tpu_pow(base.read_expr(), exp_scalar);
+}
+
+template <class T>
+Impl::TPUExpr<T> tpu_clamp(Impl::TPUExpr<T> const& x,
+                           Impl::TPUExpr<T> const& lo,
+                           Impl::TPUExpr<T> const& hi) {
+  return Impl::TPUExpr<T>(
+      x.builder(),
+      x.builder()->emit_clamp(lo.ssa(), x.ssa(), hi.ssa(),
+                              Impl::TPUDtypeTraits<T>::mlir_type));
+}
+template <class T, class S1, class S2,
+          std::enable_if_t<Impl::is_tpu_scalar_arg_v<S1> &&
+                               Impl::is_tpu_scalar_arg_v<S2>,
+                           int> = 0>
+Impl::TPUExpr<T> tpu_clamp(Impl::TPUExpr<T> const& x, S1 lo, S2 hi) {
+  auto* b = x.builder();
+  return tpu_clamp(
+      x, Impl::TPUExpr<T>(b, b->add_scalar_broadcast(static_cast<T>(lo))),
+      Impl::TPUExpr<T>(b, b->add_scalar_broadcast(static_cast<T>(hi))));
+}
+template <class T, class S1, class S2,
+          std::enable_if_t<Impl::is_tpu_scalar_arg_v<S1> &&
+                               Impl::is_tpu_scalar_arg_v<S2>,
+                           int> = 0>
+Impl::TPUExpr<T> tpu_clamp(Impl::TPUViewElementProxy<T> const& x, S1 lo,
+                           S2 hi) {
+  return tpu_clamp(x.read_expr(), lo, hi);
 }
 
 }  // namespace Kokkos::Experimental

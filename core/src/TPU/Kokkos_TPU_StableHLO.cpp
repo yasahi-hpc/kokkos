@@ -20,9 +20,13 @@ namespace {
 
 PJRT_Buffer_Type to_pjrt_dtype(TPUDtype dtype) {
   switch (dtype) {
+    case TPUDtype::PRED: return PJRT_Buffer_Type_PRED;
     case TPUDtype::U8: return PJRT_Buffer_Type_U8;
+    case TPUDtype::BF16: return PJRT_Buffer_Type_BF16;
     case TPUDtype::S32: return PJRT_Buffer_Type_S32;
+    case TPUDtype::U32: return PJRT_Buffer_Type_U32;
     case TPUDtype::S64: return PJRT_Buffer_Type_S64;
+    case TPUDtype::U64: return PJRT_Buffer_Type_U64;
     case TPUDtype::F32: return PJRT_Buffer_Type_F32;
     case TPUDtype::F64: return PJRT_Buffer_Type_F64;
   }
@@ -33,9 +37,13 @@ PJRT_Buffer_Type to_pjrt_dtype(TPUDtype dtype) {
 
 size_t dtype_byte_size(TPUDtype dtype) {
   switch (dtype) {
+    case TPUDtype::PRED: return 1;
     case TPUDtype::U8: return 1;
+    case TPUDtype::BF16: return 2;
     case TPUDtype::S32: return 4;
+    case TPUDtype::U32: return 4;
     case TPUDtype::S64: return 8;
+    case TPUDtype::U64: return 8;
     case TPUDtype::F32: return 4;
     case TPUDtype::F64: return 8;
   }

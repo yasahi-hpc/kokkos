@@ -122,7 +122,9 @@ bool extract_bounds(Policy const& policy, std::vector<int64_t>& lower,
 template <class T>
 constexpr bool is_supported_reduce_scalar_v =
     std::is_same_v<T, float> || std::is_same_v<T, double> ||
-    std::is_same_v<T, int32_t> || std::is_same_v<T, int64_t>;
+    std::is_same_v<T, Kokkos::Experimental::tpu_bfloat16_t> ||
+    std::is_same_v<T, int32_t> || std::is_same_v<T, uint32_t> ||
+    std::is_same_v<T, int64_t> || std::is_same_v<T, uint64_t>;
 
 }  // namespace TPUMDRangeDetail
 

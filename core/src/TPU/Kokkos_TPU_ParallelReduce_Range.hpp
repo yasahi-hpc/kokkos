@@ -35,7 +35,9 @@ class ParallelReduce<CombinedFunctorReducerType,
   template <class T>
   static constexpr bool is_supported_scalar() {
     return std::is_same_v<T, float> || std::is_same_v<T, double> ||
-           std::is_same_v<T, int32_t> || std::is_same_v<T, int64_t>;
+           std::is_same_v<T, Kokkos::Experimental::tpu_bfloat16_t> ||
+           std::is_same_v<T, int32_t> || std::is_same_v<T, uint32_t> ||
+           std::is_same_v<T, int64_t> || std::is_same_v<T, uint64_t>;
   }
 
   template <class TagType, class T>
