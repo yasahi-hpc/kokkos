@@ -40,3 +40,13 @@ SPDX-License-Identifier = "BSD-3-Clause"
 path = ["tpls/mdspan/**", "tpls/*-hash.txt"]
 SPDX-FileCopyrightText = "Copyright Contributors to the Kokkos project"
 SPDX-License-Identifier = "Apache-2.0 WITH LLVM-exception"
+
+[[annotations]]
+path = "tpls/pjrt/**"
+SPDX-FileCopyrightText = "The OpenXLA Authors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = ".agents/logs/**"
+SPDX-FileCopyrightText = "Copyright Contributors to the Kokkos project"
+SPDX-License-Identifier = "Apache-2.0 WITH LLVM-exception"
