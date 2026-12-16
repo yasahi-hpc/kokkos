@@ -230,4 +230,84 @@ TEST(tpu_parallel_reduce, subrange_and_work_tag_int32) {
   EXPECT_EQ(tpu_sum, ref_sum);
 }
 
+TEST(tpu_parallel_reduce, minmax_minloc_maxloc_reducers) {
+  Kokkos::Experimental::TPU tpu;
+  auto* internal = tpu.impl_internal_space_instance();
+  ASSERT_NE(internal, nullptr);
+  const size_t baseline_allocs = internal->live_allocation_count();
+
+  {
+    constexpr int64_t N = 128;
+    Kokkos::View<float*, Kokkos::Experimental::TPUSpace> d_f("d_f", N);
+    auto h_f = Kokkos::create_mirror_view(d_f);
+    for (int64_t i = 0; i < N; ++i) {
+      h_f(i) = static_cast<float>((i * 13) % 29) - 10.0f;
+    }
+    // Create explicit ties for min (-25.5f at 19 and 73) and max (42.25f at 31
+    // and 99) to verify deterministic lowest-index tie breaking.
+    h_f(19) = -25.5f;
+    h_f(73) = -25.5f;
+    h_f(31) = 42.25f;
+    h_f(99) = 42.25f;
+    Kokkos::deep_copy(d_f, h_f);
+
+    auto tf = Kokkos::Experimental::tpu_view(d_f);
+
+    // 1) Kokkos::MinMax<float>
+    Kokkos::MinMaxScalar<float> mm{};
+    Kokkos::parallel_reduce(
+        "tpu_minmax_f32",
+        Kokkos::RangePolicy<Kokkos::Experimental::TPU>(tpu, 0, N),
+        [=](auto i, auto& acc) {
+          auto v      = tf(i);
+          acc.min_val = Kokkos::Experimental::tpu_min(acc.min_val, v);
+          acc.max_val = Kokkos::Experimental::tpu_max(acc.max_val, v);
+        },
+        Kokkos::MinMax<float>(mm));
+    EXPECT_FLOAT_EQ(mm.min_val, -25.5f);
+    EXPECT_FLOAT_EQ(mm.max_val, 42.25f);
+
+    // 2) Kokkos::MinLoc<float, int64_t> (lowest index wins tie -> 19)
+    Kokkos::ValLocScalar<float, int64_t> minloc{};
+    Kokkos::parallel_reduce(
+        "tpu_minloc_f32",
+        Kokkos::RangePolicy<Kokkos::Experimental::TPU>(tpu, 0, N),
+        [=](auto i, auto& acc) {
+          acc.val = tf(i);
+          acc.loc = i;
+        },
+        Kokkos::MinLoc<float, int64_t>(minloc));
+    EXPECT_FLOAT_EQ(minloc.val, -25.5f);
+    EXPECT_EQ(minloc.loc, 19);
+
+    // 3) Kokkos::MaxLoc<float, int32_t> on sub-range [40, 120) -> 99
+    Kokkos::ValLocScalar<float, int32_t> maxloc{};
+    Kokkos::parallel_reduce(
+        "tpu_maxloc_subrange",
+        Kokkos::RangePolicy<Kokkos::Experimental::TPU>(tpu, 40, 120),
+        [=](auto i, auto& acc) {
+          acc.val = tf(i);
+          acc.loc = i;
+        },
+        Kokkos::MaxLoc<float, int32_t>(maxloc));
+    EXPECT_FLOAT_EQ(maxloc.val, 42.25f);
+    EXPECT_EQ(maxloc.loc, 99);
+
+    // 4) Empty range returns reducer identity.
+    Kokkos::MinMaxScalar<float> empty_mm{};
+    Kokkos::parallel_reduce(
+        "tpu_minmax_empty",
+        Kokkos::RangePolicy<Kokkos::Experimental::TPU>(tpu, 5, 5),
+        [=](auto i, auto& acc) {
+          acc.min_val = tf(i);
+          acc.max_val = tf(i);
+        },
+        Kokkos::MinMax<float>(empty_mm));
+    EXPECT_EQ(empty_mm.min_val, Kokkos::reduction_identity<float>::min());
+    EXPECT_EQ(empty_mm.max_val, Kokkos::reduction_identity<float>::max());
+  }
+
+  EXPECT_EQ(internal->live_allocation_count(), baseline_allocs);
+}
+
 }  // namespace

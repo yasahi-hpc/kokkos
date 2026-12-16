@@ -16,6 +16,7 @@
 #include <TPU/Kokkos_TPU_MDRangePolicy.hpp>
 #include <TPU/Kokkos_TPU_ParallelReduce_Range.hpp>
 #include <TPU/Kokkos_TPU_ParallelScan_Range.hpp>
+#include <TPU/Kokkos_TPU_MatMul.hpp>
 #include <TPU/Kokkos_TPU_Team.hpp>
 #endif
 

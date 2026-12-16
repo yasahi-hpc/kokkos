@@ -41,14 +41,15 @@
 - `Kokkos_TPU_Space.hpp` / `Kokkos_TPU_Space.cpp` & `Kokkos_TPU_SharedAllocationRecord.cpp`: `Kokkos::Experimental::TPUSpace` (`HostInaccessibleSharedAllocationRecordCommon<TPUSpace>`, `MemorySpaceAccess` traits, Kokkos Tools allocation profiling hooks).
 - `Kokkos_TPU_DeepCopy.hpp` / `Kokkos_TPU_DeepCopy.cpp`: All 6 `Kokkos::Impl::DeepCopy` specializations (`H2D`, `D2H`, `D2D` for `TPU` and generic `ExecutionSpace`).
 - `Kokkos_TPU_ZeroMemset.hpp`: `Kokkos::Impl::ZeroMemset<Experimental::TPU>` (enables default zero-initialized `Kokkos::View<T*, TPUSpace>`).
-- `Kokkos_TPU_Trace.hpp`: Pure-C++20 StableHLO tracing engine (`TPUTraceBuilder`, `TPUViewRef<T, Rank=1..4>`/`tpu_view`, `TPUTraceIndex`, `TPUExpr`, `TPUTraceAccum`, `TPUTraceScanAccum`/`TPUTraceScanAccumAny`, `tpu_cast`, `tpu_abs`/`sqrt`/`exp`/`log`/`max`/`min`) emitting cached StableHLO MLIR with scalar inputs as `%argK`, multi-axis `iota`/`broadcast_in_dim`/`transpose`, on-device `dynamic_update_slice` halo/sub-range preservation, and Hillis-Steele `O(N log N)` prefix-scan lowering (`emit_prefix_scan`, `emit_extract_last_scalar`).
-- `Kokkos_TPU_ViewOps.hpp`: Native `Kokkos::Impl::ViewFill` and `Kokkos::Impl::ViewCopy` dispatch supporting cached StableHLO `broadcast_in_dim` fills, zero-D2H StableHLO `transpose`/`convert` contiguous copies (`LayoutLeft` <-> `LayoutRight`, mixed StableHLO dtypes), and minimal bounding-span strided fallbacks for arbitrary rank 1–8 views and POD types.
+- `Kokkos_TPU_Trace.hpp`: Pure-C++20 StableHLO tracing engine (`TPUTraceBuilder`, `TPUViewRef<T, Rank=1..4>`/`tpu_view`, `TPUTraceIndex`, `TPUExpr`, `TPUTraceAccum`, `TPUTraceMinMaxAccum`, `TPUTraceValLocAccum`, `TPUTraceScanAccum`/`TPUTraceScanAccumAny`, `tpu_cast`, `tpu_select`, comparison/logical ops `<`/`<=`/`>`/`>=`/`==`/`!=`/`&&`/`||`/`!`, and math ops `abs`/`sqrt`/`rsqrt`/`exp`/`log`/`sin`/`cos`/`tanh`/`floor`/`ceil`/`pow`/`clamp`/`max`/`min`) supporting `f32`/`f64`/`bf16` (`tpu_bfloat16_t`)/`i32`/`ui32`/`i64`/`ui64`/`i1`, intra-kernel read-after-write SSA forwarding, multi-axis `iota`/`broadcast_in_dim`/`transpose`, on-device `dynamic_update_slice` halo preservation, 2-operand `stablehlo.reduce` for `MinLoc`/`MaxLoc`, and Hillis-Steele `O(N log N)` prefix-scan lowering.
+- `Kokkos_TPU_ViewOps.hpp`: Native `Kokkos::Impl::ViewFill` and `Kokkos::Impl::ViewCopy` dispatch supporting cached StableHLO `broadcast_in_dim` fills, zero-D2H StableHLO `transpose`/`convert` contiguous copies (`LayoutLeft` <-> `LayoutRight`, mixed StableHLO dtypes including `BF16`), and minimal bounding-span strided fallbacks for arbitrary rank 1–8 views and POD types.
 - `Kokkos_TPU_ParallelFor_Range.hpp`: `Kokkos::Impl::ParallelFor<Functor, RangePolicy<...>, TPU>` lowering traceable Kokkos functors (including `WorkTag` and sub-ranges) to StableHLO via `tpu_execute_stablehlo`, plus native `ViewFill` and `ViewCopy` dispatch.
 - `Kokkos_TPU_MDRangePolicy.hpp`: `Kokkos::default_outer_direction<TPU>`, `Kokkos::default_inner_direction<TPU>`, `Kokkos::Impl::ParallelFor<Functor, MDRangePolicy<...>, TPU>` (supporting `ViewFill`, `ViewCopy`, and StableHLO-traced rank 2..4 functors including halo stencils, transposes, and 1D-into-ND broadcasts), and `Kokkos::Impl::ParallelReduce<..., MDRangePolicy<...>, TPU>` (`Sum`/`Prod`/`Max`/`Min`, `WorkTag`, empty-range identity, host scalar and async rank-0 `TPUSpace` View outputs).
 - `Kokkos_TPU_Team.hpp`: `Kokkos::Experimental::Impl::TPUTeamMember` (satisfying the full `Kokkos::TeamHandle` concept) and `Kokkos::Impl::TeamPolicyInternal<Experimental::TPU, Properties...>` (semiregular, occupancy/hint-preserving, with explicit runtime-exception guards on `ParallelFor`/`ParallelReduce` over `TeamPolicy`).
-- `Kokkos_TPU_ParallelReduce_Range.hpp`: `Kokkos::Impl::ParallelReduce<CombinedFunctorReducerType, RangePolicy<...>, TPU>` supporting `Sum`/`Prod`/`Max`/`Min`, `WorkTag`, sub-ranges, empty-range identity initialization, host scalars, and async rank-0 `TPUSpace` View outputs.
-- `Kokkos_TPU_ParallelScan_Range.hpp`: `Kokkos::Impl::ParallelScan` and `Kokkos::Impl::ParallelScanWithTotal` for `RangePolicy<..., TPU>`, tracing Kokkos's 2-pass (`final_pass=false`/`true`) inclusive, exclusive, and in-place scan idioms to Hillis-Steele StableHLO prefix scans (`float`/`double`/`int32_t`/`int64_t`, `WorkTag`, sub-ranges, host scalars, and async rank-0 `TPUSpace` View totals).
-- `Kokkos_TPU_StableHLO.hpp` / `Kokkos_TPU_StableHLO.cpp`: `TPUDtype`, `TPUTensorArg`, and `Kokkos::Experimental::tpu_execute_stablehlo(...)` compiling/caching and executing StableHLO MLIR modules asynchronously when all outputs are on-device (borrowing resident typed inputs, attaching output `PJRT_Buffer*` directly, and deferring temporary/retired buffer cleanup to the enqueued `PJRT_Event*`), and draining automatically when host outputs are requested.
+- `Kokkos_TPU_ParallelReduce_Range.hpp`: `Kokkos::Impl::ParallelReduce<CombinedFunctorReducerType, RangePolicy<...>, TPU>` supporting `Sum`/`Prod`/`Max`/`Min`/`MinMax`/`MinLoc`/`MaxLoc` (with deterministic lowest-index tie-breaking), `WorkTag`, sub-ranges, empty-range identity initialization, host scalars, and async rank-0 `TPUSpace` View outputs.
+- `Kokkos_TPU_ParallelScan_Range.hpp`: `Kokkos::Impl::ParallelScan` and `Kokkos::Impl::ParallelScanWithTotal` for `RangePolicy<..., TPU>`, tracing Kokkos's 2-pass (`final_pass=false`/`true`) inclusive, exclusive, and in-place scan idioms to Hillis-Steele StableHLO prefix scans (`f32`/`f64`/`bf16`/`i32`/`ui32`/`i64`/`ui64`, `WorkTag`, sub-ranges, host scalars, and async rank-0 `TPUSpace` View totals).
+- `Kokkos_TPU_MatMul.hpp`: Native TPU MXU `Kokkos::Experimental::tpu_matmul` (2D GEMM `C = A @ B`) and `Kokkos::Experimental::tpu_matvec` (`y = A @ x`) via `stablehlo.dot_general` supporting `LayoutRight`/`LayoutLeft` and mixed-precision `BF16 x BF16 -> F32` with 0 D2H transfers.
+- `Kokkos_TPU_StableHLO.hpp` / `Kokkos_TPU_StableHLO.cpp`: `TPUDtype` (`PRED`, `U8`, `BF16`, `S32`, `U32`, `S64`, `U64`, `F32`, `F64`), trivially copyable 2-byte `tpu_bfloat16_t`, `TPUTensorArg`, and `Kokkos::Experimental::tpu_execute_stablehlo(...)`.
 
 ### 1.4 Unit Tests, Skills, and Logs
 - Unit tests under `core/unit_test/tpu/` and `core/unit_test/category_files/TestTPU_Category.hpp`, registered in `core/unit_test/CMakeLists.txt`:
@@ -61,6 +62,7 @@
   - `Kokkos_CoreUnitTest_TPU_ParallelReduce` (`core/unit_test/tpu/TestTPU_ParallelReduce.cpp`)
   - `Kokkos_CoreUnitTest_TPU_ParallelScan` (`core/unit_test/tpu/TestTPU_ParallelScan.cpp`)
   - `Kokkos_CoreUnitTest_TPU_MDRange` (`core/unit_test/tpu/TestTPU_MDRange.cpp`)
+  - `Kokkos_CoreUnitTest_TPU_MathAndTypes` (`core/unit_test/tpu/TestTPU_MathAndTypes.cpp`)
   - `Kokkos_CoreUnitTest_TPU_Core` (13 whitelisted upstream Kokkos core suites: `CommonPolicyConstructors`, `Concepts`, `DeepCopy_SameArgument`, `FunctorAnalysis`, `HostSharedPtr`, `MDSpanConversion`, `ReducerCTADs`, `SharedAlloc`, `Timer`, `ViewBadAlloc`, `ViewCtorDimMatch`, `ViewCtorProp`, `ViewHooks`)
 - Updated all 5 skills under `.agents/skills/` and memory log `.agents/memory/ARCHITECTURE_LOG.md` (mirrored to Google Drive).
 
@@ -86,6 +88,8 @@
 | 14. `ParallelScan` (Step 7) | `Kokkos_CoreUnitTest_TPU_ParallelScan` (4 tests: inclusive/exclusive `N=0,1,137,65536` `f32`/`i32` vs `Serial`, in-place `i64` + dual exclusive/inclusive `f64`, sub-range `WorkTag` struct functor, 4-stage async `ViewFill->for->scan->reduce` zero-D2H chain) + full 9-suite run & repeat teardown | 9/9 suites (52 active GTests Passed, 4 debug-only skips); 0 D2H on 4-stage async chain, cached executable hit, 0 leaks | `.agents/logs/14_tpu_parallel_scan_test.log` |
 | 15. Native `ViewCopy` & Strided `ViewFill` (Step 8a) | `Kokkos_CoreUnitTest_TPU_Memory` (+2 tests: 2D/3D `LayoutRight <-> LayoutLeft` transpose + mixed-dtype `i32->f32` convert with 0 D2H when resident; strided 1D column & 2D interior tile `ViewFill`/`ViewCopy`) + C-order `host_layout` fix for ND `PJRT_Buffer_ToHostBuffer` | 9/9 suites (54 active GTests Passed, 4 debug-only skips); 0 D2H on resident transposes/converts, repeat teardown Passed | `.agents/logs/15_tpu_view_copy_and_strided_fill_test.log` |
 | 16. ND `MDRangePolicy` For & Reduce (Step 8b) | `Kokkos_CoreUnitTest_TPU_MDRange` (4 tests: 2D 5-point halo stencil via `dynamic_update_slice`, 1D-into-2D outer product + `LayoutLeft` + transpose kernel, 3D `WorkTag` `i32` `parallel_for`, 2D `Sum`/`Max`/`Min` + empty identity + async 0-D2H chain) + full 10-suite run & repeat teardown | 10/10 suites (58 active GTests Passed, 4 debug-only skips); 0 D2H on resident 2D chain, 0 leaks, clean `/dev/vfio/0` teardown | `.agents/logs/16_tpu_mdrange_test.log` |
+| 17. `BF16`/`U32`/`U64`/Predicates/Math (Step 9a) | `Kokkos_CoreUnitTest_TPU_MathAndTypes` (4 tests: `tpu_bfloat16_t` fill/for/cast/mixed-precision reduce/copy, `uint32_t`/`uint64_t` unsigned compare/max/scan, `compare`/`&&`/`||`/`!`/`tpu_select`, `sin`/`cos`/`tanh`/`pow`/`rsqrt`/`floor`/`ceil`/`clamp`) + intra-kernel read-after-write SSA forwarding | 11/11 suites (62 active GTests Passed, 4 debug-only skips); repeat teardown Passed | `.agents/logs/17_tpu_math_and_types_test.log` |
+| 18. `MinMax`/`MinLoc`/`MaxLoc` & MXU `dot_general` (Step 9b) | `Kokkos_CoreUnitTest_TPU_ParallelReduce` (+`minmax_minloc_maxloc_reducers` with tie-breaking & sub-range) + `Kokkos_CoreUnitTest_TPU_MathAndTypes` (+`matmul_and_matvec_f32_bf16_mxu_and_layouts` including `BF16 x BF16 -> F32` MXU GEMM & 0-D2H `matmul -> reduce`) + full 11-suite run & repeat teardown | 11/11 suites (64 active GTests Passed, 4 debug-only skips); 0 D2H on resident `matmul -> reduce`, 0 leaks, clean `/dev/vfio/0` teardown | `.agents/logs/18_tpu_reducers_and_matmul_test.log` |
 
 ### Planned Next Steps (Roadmap)
 1. **Completed (`10938fd8a`):** On-device typed `PJRT_Buffer*` residency eliminating host round-trips across chained, repeated, and in-place StableHLO executions.
@@ -96,7 +100,7 @@
 6. **Completed (`81510238a`):** Implemented `Kokkos_TPU_Team.hpp` (`TPUTeamMember` + `TeamPolicyInternal<TPU>`) and expanded `CoreUnitTest_TPU_Core` to 13 upstream suites (`CommonPolicyConstructors`, `Concepts`, `FunctorAnalysis`, `MDSpanConversion`, `SharedAlloc`, `ViewHooks`).
 7. **Completed (`05800be58`):** Implemented native `ParallelScan` and `ParallelScanWithTotal` (`Kokkos_TPU_ParallelScan_Range.hpp`, Hillis-Steele StableHLO prefix scan, 2-arg generic lambda + 3-arg host/async-device-View totals, `CoreUnitTest_TPU_ParallelScan`).
 8. **Completed (`b13d7ac0e`, `cb60a4c39`):** Implemented native `ViewCopy` (zero-D2H StableHLO `transpose`/`convert` + strided fallback), fixed ND `PJRT_Buffer_ToHostBuffer` C-order `host_layout`, and generalized `Kokkos_TPU_Trace.hpp` + `Kokkos_TPU_MDRangePolicy.hpp` for rank 2..4 `MDRangePolicy` `ParallelFor` and `ParallelReduce` (`CoreUnitTest_TPU_MDRange`).
-9. **Step 9:** Richer tracing dtypes & ops (`bfloat16`, unsigned ints, `compare`/`select`, trig/math ops, `MinMax`/`MinLoc`/`MaxLoc` reducers, `dot_general`).
+9. **Completed (`51c7e1da1` + Step 9b):** Added `BF16` (`tpu_bfloat16_t`), `U32`, `U64`, `PRED` dtypes, branchless `compare`/`select`, math ops (`sin`/`cos`/`tanh`/`rsqrt`/`floor`/`ceil`/`pow`/`clamp`), intra-kernel read-after-write SSA forwarding, `MinMax`/`MinLoc`/`MaxLoc` reducers, and MXU `tpu_matmul`/`tpu_matvec` (`stablehlo.dot_general`).
 10. **Step 10:** Kokkos Tools profiling hooks, bounded executable cache eviction, multi-device / SPMD readiness, and full `-DKokkos_ENABLE_TPU=OFF` Serial regression sweep.
 
 ### Key Commits on `tpu-dev`
@@ -117,6 +121,7 @@
 - `05800be58`: Implement native `ParallelScan` via StableHLO Hillis-Steele prefix scan (`CoreUnitTest_TPU_ParallelScan`)
 - `b13d7ac0e`: Implement native `ViewCopy` (transpose/convert), strided `ViewFill`, and C-order PJRT D2H layout
 - `cb60a4c39`: Implement ND `MDRangePolicy` StableHLO tracing for `ParallelFor` and `ParallelReduce` (`CoreUnitTest_TPU_MDRange`)
+- `51c7e1da1`: Add `BF16`/`U32`/`U64`/`PRED` dtypes, `compare`/`select`, math ops, and read-after-write SSA forwarding (`CoreUnitTest_TPU_MathAndTypes`)
 
 ---
 
@@ -178,6 +183,7 @@ cmake --build /content/kokkos/build --target \
   Kokkos_CoreUnitTest_TPU_ParallelReduce \
   Kokkos_CoreUnitTest_TPU_ParallelScan \
   Kokkos_CoreUnitTest_TPU_MDRange \
+  Kokkos_CoreUnitTest_TPU_MathAndTypes \
   Kokkos_CoreUnitTest_TPU_Core \
   -j"$(nproc)"
 ```

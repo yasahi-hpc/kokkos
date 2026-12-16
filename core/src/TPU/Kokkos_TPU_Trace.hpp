@@ -576,6 +576,75 @@ class TPUTraceBuilder {
     return out_ssa;
   }
 
+  std::pair<std::string, std::string> emit_reduce_val_loc(
+      std::string const& val_ssa, std::string const& loc_ssa,
+      TPUDtype val_dtype, const char* val_mlir, const char* val_cmp_kind,
+      TPUDtype loc_dtype, const char* loc_mlir, const char* loc_cmp_kind,
+      bool is_max) {
+    const std::string init_v = next_ssa();
+    const std::string init_i = next_ssa();
+    const std::string sc_v   = scalar_type(val_mlir);
+    const std::string sc_i   = scalar_type(loc_mlir);
+    const std::string in_v   = work_tensor_type(val_mlir);
+    const std::string in_i   = work_tensor_type(loc_mlir);
+
+    emit_line(init_v + " = stablehlo.constant dense<" +
+              tpu_reduce_init_literal(val_dtype, is_max ? TPUReduceOp::Maximum
+                                                        : TPUReduceOp::Minimum) +
+              "> : " + sc_v);
+    emit_line(init_i + " = stablehlo.constant dense<" +
+              tpu_reduce_init_literal(loc_dtype, TPUReduceOp::Minimum) +
+              "> : " + sc_i);
+
+    std::string dims_str;
+    for (int d = 0; d < rank(); ++d) {
+      if (d > 0) dims_str += ", ";
+      dims_str += std::to_string(d);
+    }
+
+    const std::string res_base = next_ssa();
+    const std::string lhs_v    = "%lv_" + std::to_string(m_next_ssa);
+    const std::string rhs_v    = "%rv_" + std::to_string(m_next_ssa);
+    const std::string lhs_i    = "%li_" + std::to_string(m_next_ssa);
+    const std::string rhs_i    = "%ri_" + std::to_string(m_next_ssa);
+    const std::string c_better = next_ssa();
+    const std::string c_eq     = next_ssa();
+    const std::string c_idx    = next_ssa();
+    const std::string c_tie    = next_ssa();
+    const std::string c_take   = next_ssa();
+    const std::string o_v      = next_ssa();
+    const std::string o_i      = next_ssa();
+
+    emit_line(res_base + ":2 = stablehlo.reduce(" + val_ssa +
+              " init: " + init_v + "), (" + loc_ssa + " init: " + init_i +
+              ") across dimensions = [" + dims_str + "] : (" + in_v + ", " +
+              in_i + ", " + sc_v + ", " + sc_i + ") -> (" + sc_v + ", " + sc_i +
+              ")");
+    emit_line("  reducer(" + lhs_v + ": " + sc_v + ", " + rhs_v + ": " + sc_v +
+              ") (" + lhs_i + ": " + sc_i + ", " + rhs_i + ": " + sc_i + ") {");
+    emit_line("    " + c_better + " = stablehlo.compare " +
+              (is_max ? "GT" : "LT") + ", " + lhs_v + ", " + rhs_v + ", " +
+              val_cmp_kind + " : (" + sc_v + ", " + sc_v + ") -> tensor<i1>");
+    emit_line("    " + c_eq + " = stablehlo.compare EQ, " + lhs_v + ", " +
+              rhs_v + ", " + val_cmp_kind + " : (" + sc_v + ", " + sc_v +
+              ") -> tensor<i1>");
+    emit_line("    " + c_idx + " = stablehlo.compare LT, " + lhs_i + ", " +
+              rhs_i + ", " + loc_cmp_kind + " : (" + sc_i + ", " + sc_i +
+              ") -> tensor<i1>");
+    emit_line("    " + c_tie + " = stablehlo.and " + c_eq + ", " + c_idx +
+              " : tensor<i1>");
+    emit_line("    " + c_take + " = stablehlo.or " + c_better + ", " + c_tie +
+              " : tensor<i1>");
+    emit_line("    " + o_v + " = stablehlo.select " + c_take + ", " + lhs_v +
+              ", " + rhs_v + " : tensor<i1>, " + sc_v);
+    emit_line("    " + o_i + " = stablehlo.select " + c_take + ", " + lhs_i +
+              ", " + rhs_i + " : tensor<i1>, " + sc_i);
+    emit_line("    stablehlo.return " + o_v + ", " + o_i + " : " + sc_v + ", " +
+              sc_i);
+    emit_line("  }");
+    return {res_base + "#0", res_base + "#1"};
+  }
+
   struct PrefixScanResult {
     std::string inclusive_ssa;
     std::string exclusive_ssa;
@@ -1226,6 +1295,68 @@ class TPUTraceAccum {
   TPUReduceOp m_op           = TPUReduceOp::Add;
   bool m_has_value           = false;
   std::string m_ssa;
+};
+
+template <class Scalar>
+struct TPUTraceMinMaxAccum {
+  using scalar_type = Scalar;
+  TPUTraceAccum<Scalar> min_val;
+  TPUTraceAccum<Scalar> max_val;
+
+  explicit TPUTraceMinMaxAccum(TPUTraceBuilder* builder)
+      : min_val(builder, TPUReduceOp::Minimum),
+        max_val(builder, TPUReduceOp::Maximum) {}
+};
+
+template <class Index>
+class TPUTraceLocField {
+ public:
+  explicit TPUTraceLocField(TPUTraceBuilder* builder) : m_builder(builder) {}
+
+  bool has_value() const noexcept { return m_has_value; }
+  std::string const& ssa() const noexcept { return m_ssa; }
+
+  TPUTraceLocField& operator=(TPUExpr<Index> const& expr) {
+    m_ssa       = expr.ssa();
+    m_has_value = true;
+    return *this;
+  }
+  TPUTraceLocField& operator=(TPUViewElementProxy<Index> const& proxy) {
+    return (*this = proxy.read_expr());
+  }
+  TPUTraceLocField& operator=(TPUTraceIndex idx) {
+    std::string iota_i64 = m_builder->emit_iota_i64(idx.axis);
+    if (idx.offset != 0) {
+      const std::string i64_ty = m_builder->work_tensor_type("i64");
+      const std::string c_off  = m_builder->next_ssa();
+      m_builder->emit_line(c_off + " = stablehlo.constant dense<" +
+                           std::to_string(idx.offset) + "> : " + i64_ty);
+      const std::string shifted = m_builder->next_ssa();
+      m_builder->emit_line(shifted + " = stablehlo.add " + iota_i64 + ", " +
+                           c_off + " : " + i64_ty);
+      iota_i64 = shifted;
+    }
+    m_ssa = m_builder->emit_convert(iota_i64, "i64",
+                                    TPUDtypeTraits<Index>::mlir_type);
+    m_has_value = true;
+    return *this;
+  }
+
+ private:
+  TPUTraceBuilder* m_builder = nullptr;
+  bool m_has_value           = false;
+  std::string m_ssa;
+};
+
+template <class Scalar, class Index>
+struct TPUTraceValLocAccum {
+  using scalar_type = Scalar;
+  using index_type  = Index;
+  TPUTraceAccum<Scalar> val;
+  TPUTraceLocField<Index> loc;
+
+  TPUTraceValLocAccum(TPUTraceBuilder* builder, TPUReduceOp default_op)
+      : val(builder, default_op), loc(builder) {}
 };
 
 template <class T>

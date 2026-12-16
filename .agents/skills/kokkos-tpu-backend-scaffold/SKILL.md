@@ -81,8 +81,9 @@ Implemented layout under `core/src/TPU/` (mirroring `core/src/HIP/`, `core/src/O
 - `Kokkos_TPU_ParallelFor_Range.hpp` — `Impl::ParallelFor<Functor, RangePolicy<Traits...>, Experimental::TPU>` lowering traceable functors (`WorkTag`, sub-ranges, compound ops) to StableHLO via `tpu_execute_stablehlo`, plus native `ViewFill` and `ViewCopy` dispatch.
 - `Kokkos_TPU_MDRangePolicy.hpp` — `default_outer_direction<TPU>`, `default_inner_direction<TPU>`, `Impl::ParallelFor<Functor, MDRangePolicy<Traits...>, Experimental::TPU>` (`ViewFill`, `ViewCopy`, and StableHLO-traced rank 2..4 functors), and `Impl::ParallelReduce<..., MDRangePolicy<Traits...>, Experimental::TPU>`.
 - `Kokkos_TPU_Team.hpp` — `Experimental::Impl::TPUTeamMember` (full `TeamHandle` concept) and `Impl::TeamPolicyInternal<Experimental::TPU, Properties...>` (semiregular, occupancy/hint-preserving, with explicit runtime-exception guards on `TeamPolicy` `ParallelFor`/`ParallelReduce`).
-- `Kokkos_TPU_ParallelReduce_Range.hpp` — `Impl::ParallelReduce<CombinedFunctorReducerType, RangePolicy<Traits...>, Experimental::TPU>` supporting `Sum`/`Prod`/`Max`/`Min`, `WorkTag`, sub-ranges, empty-range identity init, host scalars, and async rank-0 `TPUSpace` View outputs.
+- `Kokkos_TPU_ParallelReduce_Range.hpp` — `Impl::ParallelReduce<CombinedFunctorReducerType, RangePolicy<Traits...>, Experimental::TPU>` supporting `Sum`/`Prod`/`Max`/`Min`/`MinMax`/`MinLoc`/`MaxLoc`, `WorkTag`, sub-ranges, empty-range identity init, host scalars, and async rank-0 `TPUSpace` View outputs.
 - `Kokkos_TPU_ParallelScan_Range.hpp` — `Impl::ParallelScan` and `Impl::ParallelScanWithTotal` for `RangePolicy<Traits..., Experimental::TPU>` supporting inclusive, exclusive, and in-place scans, `WorkTag`, sub-ranges, host scalars, and async rank-0 `TPUSpace` View totals.
+- `Kokkos_TPU_MatMul.hpp` — Native MXU `tpu_matmul` (2D GEMM) and `tpu_matvec` via `stablehlo.dot_general` (`LayoutRight`/`LayoutLeft`, `f32`/`f64`/`bf16`, mixed-precision `BF16 x BF16 -> F32`).
 - `Kokkos_TPU_StableHLO.hpp` / `Kokkos_TPU_StableHLO.cpp` — `TPUDtype`, `TPUTensorArg`, and `tpu_execute_stablehlo(...)` (keeping `xla/pjrt/c/pjrt_c_api.h` private to `.cpp` files).
 - `Kokkos_TPU_Error.hpp` — Internal `.cpp`-only helpers for `PJRT_Error*` checking/destruction (`KOKKOS_IMPL_TPU_PJRT_SAFE_CALL`), `PJRT_Event*` await+destroy (`KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT`), and `PJRT_Buffer_Delete` + `PJRT_Buffer_Destroy`.
 
@@ -113,6 +114,7 @@ Active TPU unit tests under `core/unit_test/`:
   - `CoreUnitTest_TPU_ParallelReduce` (`UnitTestMainInit.cpp` + `tpu/TestTPU_ParallelReduce.cpp`)
   - `CoreUnitTest_TPU_ParallelScan` (`UnitTestMainInit.cpp` + `tpu/TestTPU_ParallelScan.cpp`)
   - `CoreUnitTest_TPU_MDRange` (`UnitTestMainInit.cpp` + `tpu/TestTPU_MDRange.cpp`)
+  - `CoreUnitTest_TPU_MathAndTypes` (`UnitTestMainInit.cpp` + `tpu/TestTPU_MathAndTypes.cpp`)
   - `CoreUnitTest_TPU_Core` (`UnitTestMainInit.cpp` + 13 whitelisted upstream suites: `CommonPolicyConstructors`, `Concepts`, `DeepCopy_SameArgument`, `FunctorAnalysis`, `HostSharedPtr`, `MDSpanConversion`, `ReducerCTADs`, `SharedAlloc`, `Timer`, `ViewBadAlloc`, `ViewCtorDimMatch`, `ViewCtorProp`, `ViewHooks`)
 
 ## Verification Commands
