@@ -16,8 +16,9 @@ Use this procedure to verify the Colab TPU runtime and prepare `libtpu.so` + `pj
 ## Verified Colab Environment Facts
 - Accelerator: `TPU_ACCELERATOR_TYPE=v5e-1` exposed via VFIO (`/dev/vfio/0`, `/dev/vfio/vfio`; there is no `/dev/accel*` on v5e).
 - Runtime library: Python `libtpu` package (`0.0.50`) bundles `libtpu.so` at `/usr/local/lib/python3.13/dist-packages/libtpu/libtpu.so`, exporting `GetPjrtApi@@VERS_1.0` (PJRT C API `0.116`, `struct_size=1144`).
-- Headers: `pjrt_c_api.h` is **not** preinstalled on the Colab VM and must be fetched/vendored before compiling C++ code against PJRT.
-- Required env vars (pre-set by Colab): `PJRT_DEVICE=TPU`, `TPU_SKIP_MDS_QUERY=1`, `TPU_WORKER_ID=0`, `TPU_WORKER_HOSTNAMES=localhost`.
+- Headers: `pjrt_c_api.h` is **not** preinstalled on the Colab VM; it is vendored and pinned in-repo at `tpls/pjrt/xla/pjrt/c/pjrt_c_api.h` (OpenXLA SHA `0bfeeb476952fc0ae13dd38e27a9053cb1baa3ce`, `PJRT_API_MAJOR=0`, `PJRT_API_MINOR=116`, `PJRT_Api_STRUCT_SIZE=1144`), with `tpls/pjrt-hash.txt`, `tpls/pjrt/LICENSE`, and a `REUSE.toml` entry.
+- Env vars: In non-notebook bash shells on Colab, `PJRT_DEVICE=TPU` and `XRT_TPU_CONFIG=localservice;0;localhost:51011` are pre-set (`TPU_SKIP_MDS_QUERY`, `TPU_WORKER_ID`, and `TPU_WORKER_HOSTNAMES` are not pre-set in raw shells and are not required for `PJRT_Client_Create` on single-host `v5e-1`).
+- Runtime discovery in C++: `core/src/TPU/Kokkos_TPU_Instance.cpp` resolves `libtpu.so` automatically in order: `TPU_LIBRARY_PATH` -> `LIBTPU_PATH` -> `/usr/local/lib/python*/{dist,site}-packages/libtpu/libtpu.so` -> `libtpu.so`.
 
 ## Workflow
 
@@ -61,25 +62,27 @@ print(f"GetPjrtApi={hex(api_ptr)} struct_size={hdr.struct_size} version={hdr.maj
 PY
 ```
 
-### 3. Acquire or Verify `pjrt_c_api.h`
-Check whether `pjrt_c_api.h` is already vendored in `/content/kokkos` (e.g., `tpls/pjrt/xla/pjrt/c/pjrt_c_api.h` or `/content/kokkos/core/src/TPU/pjrt/`). If missing, fetch OpenXLA's canonical C API header (PJRT C API is backward/forward compatible within the same `PJRT_API_MAJOR` via `struct_size`, provided header `minor <= libtpu minor` or checked via `struct_size`):
+### 3. Verify or Re-fetch Pinned `pjrt_c_api.h`
+Check the vendored header in `/content/kokkos/tpls/pjrt` first (`tpls/pjrt/xla/pjrt/c/pjrt_c_api.h` and `tpls/pjrt-hash.txt`). If missing or updating to a new runtime ABI, fetch from an explicit pinned OpenXLA commit SHA whose `PJRT_API_MINOR <= runtime minor_version` (note: OpenXLA `main` is already ahead of `0.116`, so never fetch `main` blindly):
 
 ```bash
+SHA="$(cat /content/kokkos/tpls/pjrt-hash.txt 2>/dev/null || echo 0bfeeb476952fc0ae13dd38e27a9053cb1baa3ce)"
 PJRT_INC_DIR="/content/kokkos/tpls/pjrt"
 mkdir -p "$PJRT_INC_DIR/xla/pjrt/c"
 curl -fsSL \
-  "https://raw.githubusercontent.com/openxla/xla/main/xla/pjrt/c/pjrt_c_api.h" \
+  "https://raw.githubusercontent.com/openxla/xla/${SHA}/xla/pjrt/c/pjrt_c_api.h" \
   -o "$PJRT_INC_DIR/xla/pjrt/c/pjrt_c_api.h"
 grep -E '#define PJRT_API_(MAJOR|MINOR)' "$PJRT_INC_DIR/xla/pjrt/c/pjrt_c_api.h"
 ```
 
-> Pin the exact OpenXLA commit SHA in `ARCHITECTURE_LOG.md` (and a companion hash/license file if committed under `tpls/pjrt/`) so builds remain reproducible across Colab VM resets. Note: if header `PJRT_API_MINOR` exceeds `libtpu.so`'s `minor_version` (e.g., `0.116`), fetch a commit whose `PJRT_API_MINOR <= 116` so no newer function pointers beyond `api->struct_size` are dereferenced.
+> Keep the pinned OpenXLA commit SHA synced across `tpls/pjrt-hash.txt`, `tpls/pjrt/LICENSE`, `REUSE.toml`, and `.agents/memory/ARCHITECTURE_LOG.md` so builds remain reproducible across Colab VM resets.
 
 ### 4. End-to-End C++20 `dlopen` Smoke Verification
 Compile and run a minimal C++20 probe in `/tmp` (never inside `/content/drive`) to confirm `pjrt_c_api.h`, `dlopen`, and `GetPjrtApi()` work cleanly:
 
 ```bash
 cat <<'CPP' > /tmp/pjrt_probe.cpp
+#include <cstdlib>
 #include <dlfcn.h>
 #include <iostream>
 #include "xla/pjrt/c/pjrt_c_api.h"
@@ -96,16 +99,17 @@ int main() {
   std::cout << "PJRT C API loaded: runtime=" << api->pjrt_api_version.major_version
             << "." << api->pjrt_api_version.minor_version
             << " (header=" << PJRT_API_MAJOR << "." << PJRT_API_MINOR << ")"
-            << " struct_size=" << api->struct_size << "\n";
+            << " runtime_struct_size=" << api->struct_size
+            << " header_struct_size=" << PJRT_Api_STRUCT_SIZE << "\n";
   dlclose(handle);
   return 0;
 }
 CPP
-g++ -std=c++20 -I/content/kokkos/tpls/pjrt /tmp/pjrt_probe.cpp -ldl -o /tmp/pjrt_probe
+g++ -std=c++20 -Wall -Wextra -Werror -I/content/kokkos/tpls/pjrt /tmp/pjrt_probe.cpp -ldl -o /tmp/pjrt_probe
 LIBTPU_PATH="$(python3 -c 'import libtpu; print(libtpu.get_library_path())')" /tmp/pjrt_probe
 ```
 
-Expected output: `PJRT C API loaded: runtime=0.116 (header=0.<N>) struct_size=1144` with exit code `0`.
+Expected output: `PJRT C API loaded: runtime=0.116 (header=0.116) runtime_struct_size=1144 header_struct_size=1144` with exit code `0`.
 
 ## Failure Recovery
 - **`/dev/vfio/0` missing**: The Colab runtime is not attached to a TPU VM (check `echo "$COLAB_IMAGE_TYPE"`). Switch the Colab runtime to TPU v5e-1 and re-run `/content/drive/MyDrive/kokkos-dev/colab_bootstrap.sh`.
