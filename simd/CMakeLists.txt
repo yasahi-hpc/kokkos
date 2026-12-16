@@ -6,7 +6,8 @@ if(NOT Kokkos_INSTALL_TESTING)
 endif()
 
 # FIXME_NEXTSILICON: unimplemented
-if(NOT KOKKOS_ENABLE_NEXTSILICON)
+# FIXME_TPU: unimplemented
+if(NOT (KOKKOS_ENABLE_NEXTSILICON OR KOKKOS_ENABLE_TPU))
   kokkos_add_test_directories(unit_tests)
   kokkos_add_benchmark_directories(perf_tests)
 endif()

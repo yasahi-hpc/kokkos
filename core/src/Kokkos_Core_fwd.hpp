@@ -101,6 +101,10 @@ using DefaultMemorySpace = Experimental::OpenACCSpace;
 using DefaultExecutionSpace KOKKOS_IMPL_DEFAULT_EXEC_SPACE_ANNOTATION =
     Experimental::NextSilicon;
 using DefaultMemorySpace = Experimental::NextSiliconSharedSpace;
+#elif defined(KOKKOS_ENABLE_DEFAULT_DEVICE_TYPE_TPU)
+using DefaultExecutionSpace KOKKOS_IMPL_DEFAULT_EXEC_SPACE_ANNOTATION =
+    Experimental::TPU;
+using DefaultMemorySpace = Experimental::TPUSpace;
 #elif defined(KOKKOS_ENABLE_DEFAULT_DEVICE_TYPE_OPENMP)
 using DefaultExecutionSpace KOKKOS_IMPL_DEFAULT_EXEC_SPACE_ANNOTATION = OpenMP;
 using DefaultMemorySpace = HostSpace;
@@ -116,7 +120,7 @@ using DefaultExecutionSpace KOKKOS_IMPL_DEFAULT_EXEC_SPACE_ANNOTATION = Serial;
 using DefaultMemorySpace = HostSpace;
 #else
 #error \
-    "At least one of the following execution spaces must be defined in order to use Kokkos: Kokkos::Cuda, Kokkos::HIP, Kokkos::SYCL, Kokkos::Experimental::OpenACC, Kokkos::Experimental::NextSilicon, Kokkos::OpenMP, Kokkos::Threads, Kokkos::Experimental::HPX, or Kokkos::Serial."
+    "At least one of the following execution spaces must be defined in order to use Kokkos: Kokkos::Cuda, Kokkos::HIP, Kokkos::SYCL, Kokkos::Experimental::OpenACC, Kokkos::Experimental::NextSilicon, Kokkos::Experimental::TPU, Kokkos::OpenMP, Kokkos::Threads, Kokkos::Experimental::HPX, or Kokkos::Serial."
 #endif
 
 #if defined(KOKKOS_ENABLE_DEFAULT_DEVICE_TYPE_OPENMP)
@@ -164,7 +168,7 @@ using SharedSpace               = SYCLSharedUSMSpace;
 #elif defined(KOKKOS_ENABLE_NEXTSILICON)
 using SharedSpace = Experimental::NextSiliconSharedSpace;
 // if only host compile point to HostSpace
-#elif !defined(KOKKOS_ENABLE_OPENACC)
+#elif !defined(KOKKOS_ENABLE_OPENACC) && !defined(KOKKOS_ENABLE_TPU)
 using SharedSpace = HostSpace;
 #endif
 
@@ -181,7 +185,8 @@ using SharedHostPinnedSpace = CudaHostPinnedSpace;
 using SharedHostPinnedSpace = HIPHostPinnedSpace;
 #elif defined(KOKKOS_ENABLE_SYCL)
     using SharedHostPinnedSpace = SYCLHostUSMSpace;
-#elif !defined(KOKKOS_ENABLE_OPENACC) && !defined(KOKKOS_ENABLE_NEXTSILICON)
+#elif !defined(KOKKOS_ENABLE_OPENACC) && !defined(KOKKOS_ENABLE_NEXTSILICON) && \
+    !defined(KOKKOS_ENABLE_TPU)
     using SharedHostPinnedSpace = HostSpace;
 #endif
 

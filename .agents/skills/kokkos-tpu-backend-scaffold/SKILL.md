@@ -28,15 +28,16 @@ When introducing or extending `-DKokkos_ENABLE_TPU=ON`, update these exact files
    - `#include <decl/Kokkos_Declare_TPU.hpp>` in `KokkosCore_Config_DeclareBackend.hpp`
 2. `cmake/KokkosCore_config.h.in` — Add `#cmakedefine KOKKOS_ENABLE_TPU` under `/* Execution Spaces */`.
 3. `cmake/kokkos_configure_trilinos.cmake` — Add `Kokkos_ENABLE_TPU` alongside `Kokkos_ENABLE_NEXTSILICON` so `ATOMICS_BYPASS` is not wrongly enabled when TPU is active.
-4. `core/src/CMakeLists.txt` — Add:
+4. `cmake/kokkos_arch.cmake` — Add `TPU` to the `foreach(_BACKEND Cuda HIP SYCL OpenACC NextSilicon TPU)` list so CMake reports `Device Parallel: Kokkos::Experimental::TPU` and enforces mutual exclusion with other device backends.
+5. `core/src/CMakeLists.txt` — Add:
    ```cmake
    if(KOKKOS_ENABLE_TPU)
      append_glob(KOKKOS_CORE_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/TPU/*.cpp)
      append_glob(KOKKOS_CORE_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/TPU/*.hpp)
    endif()
    ```
-   And add the PJRT header include directory (e.g., `tpls/pjrt`) to `kokkoscore` when `KOKKOS_ENABLE_TPU` is enabled. Note that `Kokkos_ENABLE_LIBDL` defaults to `ON` on Linux and already links `${CMAKE_DL_LIBS}` into `kokkoscore` for `dlopen`/`dlsym` of `libtpu.so`.
-5. `algorithms/CMakeLists.txt`, `containers/CMakeLists.txt`, `simd/CMakeLists.txt` — Guard subpackage tests with `KOKKOS_ENABLE_TPU` alongside `KOKKOS_ENABLE_NEXTSILICON` until TPU supports full functor compilation.
+   And add `tpls/pjrt` as a `SYSTEM PRIVATE` include directory on `kokkoscore` (keeping `pjrt_c_api.h` private to `core/src/TPU/*.cpp`) and link `${CMAKE_DL_LIBS}` when `KOKKOS_ENABLE_TPU` is enabled.
+6. `algorithms/CMakeLists.txt`, `containers/CMakeLists.txt`, `simd/CMakeLists.txt` — Guard subpackage tests with `KOKKOS_ENABLE_TPU` alongside `KOKKOS_ENABLE_NEXTSILICON` until TPU supports full functor compilation.
 
 ### 2. Core Forward, Macro, and Declaration Headers
 1. `core/src/fwd/Kokkos_Fwd_TPU.hpp` — Guard with `#if defined(KOKKOS_ENABLE_TPU)` and forward-declare:
@@ -48,6 +49,7 @@ When introducing or extending `-DKokkos_ENABLE_TPU=ON`, update these exact files
    ```
 2. `core/src/decl/Kokkos_Declare_TPU.hpp` — Guard with `#if defined(KOKKOS_ENABLE_TPU)` and include `<TPU/Kokkos_TPU.hpp>`, `<TPU/Kokkos_TPU_Space.hpp>`, `<TPU/Kokkos_TPU_DeepCopy.hpp>`, `<TPU/Kokkos_TPU_ZeroMemset.hpp>`, `<TPU/Kokkos_TPU_ParallelFor_Range.hpp>`, etc.
 3. `core/src/Kokkos_Macros.hpp`:
+   - Add `|| defined(KOKKOS_ENABLE_TPU)` to the `KOKKOS_ENABLE_ATOMICS_BYPASS` preprocessor error guard.
    - Add `(defined(KOKKOS_ENABLE_DEFAULT_DEVICE_TYPE_TPU) ? 1 : 0)` to the exclusivity check.
    - Add `KOKKOS_ENABLE_DEFAULT_DEVICE_TYPE_TPU` to the default execution space selection priority (alongside `NEXTSILICON`).
    - Exclude `KOKKOS_ENABLE_TPU` from `KOKKOS_HAS_SHARED_SPACE` and `KOKKOS_HAS_SHARED_HOST_PINNED_SPACE` (same pattern as `KOKKOS_ENABLE_OPENACC`) unless/until TPU provides those spaces.

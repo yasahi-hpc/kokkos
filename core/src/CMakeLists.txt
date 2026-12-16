@@ -92,6 +92,11 @@ if(KOKKOS_ENABLE_NEXTSILICON)
   append_glob(KOKKOS_CORE_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/NextSilicon/*.hpp)
 endif()
 
+if(KOKKOS_ENABLE_TPU)
+  append_glob(KOKKOS_CORE_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/TPU/*.cpp)
+  append_glob(KOKKOS_CORE_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/TPU/*.hpp)
+endif()
+
 if(NOT desul_FOUND)
   if(KOKKOS_ENABLE_CUDA)
     append_glob(KOKKOS_CORE_SRCS ${KOKKOS_SOURCE_DIR}/tpls/desul/src/Lock_Array_CUDA.cpp)
@@ -197,4 +202,11 @@ endif()
 
 if(Kokkos_ENABLE_LIBDL)
   target_link_libraries(kokkoscore PUBLIC ${CMAKE_DL_LIBS})
+endif()
+
+if(KOKKOS_ENABLE_TPU)
+  target_include_directories(kokkoscore SYSTEM PRIVATE $<BUILD_INTERFACE:${KOKKOS_SOURCE_DIR}/tpls/pjrt>)
+  if(NOT Kokkos_ENABLE_LIBDL)
+    target_link_libraries(kokkoscore PRIVATE ${CMAKE_DL_LIBS})
+  endif()
 endif()

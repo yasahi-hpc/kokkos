@@ -138,6 +138,8 @@ int get_device_count() {
 #elif defined(KOKKOS_ENABLE_NEXTSILICON)
   // FIXME_NEXTSILICON: Need NextAPI support for querying the number of devices
   return 1;
+#elif defined(KOKKOS_ENABLE_TPU)
+  return Kokkos::Experimental::TPU::impl_num_devices();
 #else
   Kokkos::abort("implementation bug");
   return -1;
@@ -177,6 +179,8 @@ std::vector<int> const& Kokkos::Impl::get_visible_devices() {
   int device = Experimental::OpenACC().acc_device_number();
 #elif defined(KOKKOS_ENABLE_SYCL)
   int device = Impl::SYCLInternal::m_syclDev;
+#elif defined(KOKKOS_ENABLE_TPU)
+  int device = Experimental::TPU().tpu_device();
 #else
   int device = -1;
   return device;

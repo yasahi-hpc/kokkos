@@ -95,3 +95,5 @@ kokkos_device_option(NEXTSILICON OFF DEVICE "Whether to build NextSilicon backen
 if(KOKKOS_ENABLE_NEXTSILICON)
   list(APPEND DEVICE_SETUP_LIST NextSilicon)
 endif()
+
+kokkos_device_option(TPU OFF DEVICE "Whether to build TPU backend (experimental)")
