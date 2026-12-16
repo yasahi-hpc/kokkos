@@ -1,0 +1,145 @@
+# Kokkos TPU Backend Status
+
+**Branch:** `tpu-dev` (`origin/tpu-dev`)  
+**Last updated:** 2026-12-16  
+**Verified hardware/runtime:** Google Colab TPU `v5e-1` (`TPU v5 lite`, `/dev/vfio/0`, `TPU_0(process=0,(0,0,0,0))`), `libtpu 0.0.50` (PJRT C API `0.116`, `struct_size=1144`), `g++ 13.3.0`, `cmake 3.28.3`, `ninja 1.11.1`, `ccache 4.9.1`, C++20.
+
+---
+
+## 1. What Has Been Implemented
+
+### 1.1 Vendored OpenXLA PJRT C API Header
+- Pinned `tpls/pjrt/xla/pjrt/c/pjrt_c_api.h` to OpenXLA commit `0bfeeb476952fc0ae13dd38e27a9053cb1baa3ce` (`PJRT_API_MAJOR=0`, `PJRT_API_MINOR=116`, `PJRT_Api_STRUCT_SIZE=1144`), matching `libtpu.so` `0.0.50`.
+- Added `tpls/pjrt-hash.txt`, `tpls/pjrt/LICENSE`, and `REUSE.toml` annotations for `tpls/pjrt/**` and `.agents/logs/**`.
+- Kept `tpls/pjrt` as a `SYSTEM PRIVATE` include directory on `kokkoscore` so `pjrt_c_api.h` is isolated to `core/src/TPU/*.cpp` and never leaks into public Kokkos headers.
+
+### 1.2 CMake & Kokkos Core Wiring (`-DKokkos_ENABLE_TPU=ON`)
+- Registered `TPU` device backend option and generated config/include hooks:
+  - `cmake/kokkos_enable_devices.cmake` (`kokkos_device_option(TPU OFF DEVICE ...)`)
+  - `cmake/KokkosCore_config.h.in` (`#cmakedefine KOKKOS_ENABLE_TPU`)
+  - `cmake/kokkos_configure_trilinos.cmake` (atomic-bypass exclusion)
+  - `cmake/kokkos_arch.cmake` (`Device Parallel: Kokkos::Experimental::TPU` reporting & device backend mutual exclusion)
+  - `core/src/CMakeLists.txt` (`TPU/*.cpp` & `TPU/*.hpp` globbing, private `tpls/pjrt` include, `${CMAKE_DL_LIBS}` linking)
+  - `algorithms/CMakeLists.txt`, `containers/CMakeLists.txt`, `simd/CMakeLists.txt` (subpackage test guards while TPU is experimental)
+- Wired core forward, declaration, macro, profiling, and runtime query hooks:
+  - `core/src/fwd/Kokkos_Fwd_TPU.hpp` (`Kokkos::Experimental::TPU`, `Kokkos::Experimental::TPUSpace`)
+  - `core/src/decl/Kokkos_Declare_TPU.hpp`
+  - `core/src/Kokkos_Macros.hpp` (`KOKKOS_ENABLE_ATOMICS_BYPASS` guard, `KOKKOS_ENABLE_DEFAULT_DEVICE_TYPE_TPU` priority, exclusion from `KOKKOS_HAS_SHARED_SPACE` and `KOKKOS_HAS_SHARED_HOST_PINNED_SPACE`)
+  - `core/src/Kokkos_Core_fwd.hpp` (`DefaultExecutionSpace = Experimental::TPU`, `DefaultMemorySpace = Experimental::TPUSpace`, shared-space exclusions)
+  - `core/src/impl/Kokkos_Profiling_Interface.hpp` (`DeviceType::TPU = 10`)
+  - `core/src/impl/Kokkos_Core.cpp` (`get_device_count()` -> `TPU::impl_num_devices()`, `Kokkos::device_id()` -> `TPU().tpu_device()`)
+
+### 1.3 TPU Backend Implementation (`core/src/TPU/`)
+- `Kokkos_TPU.hpp` / `Kokkos_TPU.cpp`: `Kokkos::Experimental::TPU` execution space satisfying all `ExecSpaceManager` compile-time contracts (`sizeof(TPU) <= 2 * sizeof(void*)` via `HostSharedPtr<Impl::TPUInternal>`, regular type, `impl_initialize`/`impl_finalize`, `fence`, `impl_static_fence`, `print_configuration`, `concurrency`, `tpu_device`, `impl_num_devices`, `DeviceTypeTraits<TPU>`, factory `"190_TPU"`).
+- `Kokkos_TPU_Instance.hpp` / `Kokkos_TPU_Instance.cpp`: `Impl::TPUInternal` handling:
+  - Dynamic loading of `libtpu.so` (`TPU_LIBRARY_PATH` -> `LIBTPU_PATH` -> `/usr/local/lib/python*/{dist,site}-packages/libtpu/libtpu.so` -> `libtpu.so`) with process-wide handle retention and one-time `PJRT_Plugin_Initialize`.
+  - `PJRT_Client` lifecycle (`PJRT_Client_Create` / `PJRT_Client_Destroy`), platform/device metadata queries, and addressable device selection.
+  - Mutex-protected HBM allocation registry mapping synthetic 256B-aligned device addresses (`0x100000000000+`) to `U8[size]` `PJRT_Buffer*` handles on TPU HBM, supporting `SharedAllocationHeader` offset arithmetic and subviews.
+  - Per-instance `PJRT_LoadedExecutable*` compilation cache (using minimal 6-byte serialized `xla::CompileOptionsProto` `{0x1a, 0x04, 0x20, 0x01, 0x28, 0x01}` for `num_replicas=1, num_partitions=1`), with deterministic destruction of all buffers and executables before `PJRT_Client_Destroy`.
+- `Kokkos_TPU_Error.hpp`: Internal helpers for `PJRT_Error*` formatting/destruction (`KOKKOS_IMPL_TPU_PJRT_SAFE_CALL`), `PJRT_Event*` await+destroy (`KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT`), and `PJRT_Buffer_Delete` + `PJRT_Buffer_Destroy`.
+- `Kokkos_TPU_Space.hpp` / `Kokkos_TPU_Space.cpp` & `Kokkos_TPU_SharedAllocationRecord.cpp`: `Kokkos::Experimental::TPUSpace` (`HostInaccessibleSharedAllocationRecordCommon<TPUSpace>`, `MemorySpaceAccess` traits, Kokkos Tools allocation profiling hooks).
+- `Kokkos_TPU_DeepCopy.hpp` / `Kokkos_TPU_DeepCopy.cpp`: All 6 `Kokkos::Impl::DeepCopy` specializations (`H2D`, `D2H`, `D2D` for `TPU` and generic `ExecutionSpace`).
+- `Kokkos_TPU_ZeroMemset.hpp`: `Kokkos::Impl::ZeroMemset<Experimental::TPU>` (enables default zero-initialized `Kokkos::View<T*, TPUSpace>`).
+- `Kokkos_TPU_ParallelFor_Range.hpp`: Compile-time `ParallelFor<Functor, RangePolicy<...>, TPU>` scaffold (required for `Kokkos::deep_copy(View, View)` compilation; throws a clear message if invoked for arbitrary C++ functors).
+- `Kokkos_TPU_StableHLO.hpp` / `Kokkos_TPU_StableHLO.cpp`: `TPUDtype`, `TPUTensorArg`, and `Kokkos::Experimental::tpu_execute_stablehlo(...)` compiling/caching and executing StableHLO MLIR modules on `TPUSpace` Views and host scalars with RAII buffer cleanup.
+
+### 1.4 Unit Tests, Skills, and Logs
+- Unit tests under `core/unit_test/tpu/` and `core/unit_test/category_files/TestTPU_Category.hpp`, registered in `core/unit_test/CMakeLists.txt`:
+  - `Kokkos_CoreUnitTest_TPU_Init` (`core/unit_test/tpu/TestTPU_Init.cpp`)
+  - `Kokkos_CoreUnitTest_TPU_Memory` (`core/unit_test/tpu/TestTPU_Memory.cpp`)
+  - `Kokkos_CoreUnitTest_TPU_StableHLO` (`core/unit_test/tpu/TestTPU_StableHLO.cpp`)
+- Updated all 5 skills under `.agents/skills/` and memory log `.agents/memory/ARCHITECTURE_LOG.md` (mirrored to Google Drive).
+
+---
+
+## 2. What Has Been Tested & Verified
+
+| Stage | Target / Check | Result | Verification Log |
+| --- | --- | --- | --- |
+| 1. PJRT ABI Smoke | C++20 `-Wall -Wextra -Werror` `dlopen("libtpu.so")` + `GetPjrtApi()` | Passed (`runtime=0.116`, `header=0.116`, `struct_size=1144`) | `.agents/logs/01_pjrt_discovery_smoke.log` |
+| 2. Build & Regression | `kokkoscore` with `-DKokkos_ENABLE_TPU=ON` and `-DKokkos_ENABLE_TPU=OFF` (Serial-only) | Both built cleanly (`libkokkoscore.a`) | `.agents/logs/02_tpu_scaffold_build.log` |
+| 3. TPU Lifecycle | `Kokkos_CoreUnitTest_TPU_Init` (2 tests: compile-time traits, init/query/config/fence/finalize) — run twice consecutively | 2/2 Passed; clean `/dev/vfio/0` teardown (~2.5s/run) | `.agents/logs/03_tpu_init_test.log` |
+| 4. Memory & Views | `Kokkos_CoreUnitTest_TPU_Memory` (4 tests: raw alloc/copy/zero, `View` zero-init & round-trip for `N=0,1,137,65536`, subview partial `deep_copy`, 100-iter HBM zero-leak loop) — run twice consecutively | 4/4 Passed (~47–62ms test body, 0 leaked buffers) | `.agents/logs/04_tpu_memory_test.log` |
+| 5. StableHLO Execution | `Kokkos_CoreUnitTest_TPU_StableHLO` (3 tests: AXPY and sum reduction vs `Kokkos::Serial` for `N=1,137,65536`, 100-iter cached executable zero-leak loop) + full `CoreUnitTest_TPU_*` suite & repeat run | 3/3 suites (9/9 GTest cases) Passed; clean repeat teardown | `.agents/logs/05_tpu_stablehlo_test.log` |
+
+### Known Limitations / Next Steps
+- `tpu_execute_stablehlo` currently stages typed `PJRT_Buffer*` arguments via host conversions from the `U8` HBM registry; keeping typed `PJRT_Buffer*` handles resident on-device will eliminate host round-trips.
+- `TPU::fence()` / `impl_static_fence()` are currently synchronous per PJRT operation; async `PJRT_Event*` queue tracking is not yet implemented.
+- Arbitrary C++ functor `Kokkos::parallel_for` / `Kokkos::parallel_reduce` lowering to StableHLO is not yet implemented (`ParallelFor<RangePolicy, TPU>` is currently a compile-time scaffold).
+
+---
+
+## 3. Environment Variables
+
+### Pre-set on Colab TPU `v5e-1`
+```bash
+PJRT_DEVICE=TPU
+XRT_TPU_CONFIG=localservice;0;localhost:51011
+```
+
+### Required for Persistent Build Cache (Set in Every New Shell or `~/.config/ccache/ccache.conf`)
+```bash
+export CCACHE_DIR="/content/drive/MyDrive/kokkos-dev/ccache"
+mkdir -p ~/.config/ccache
+printf "cache_dir = %s\nmax_size = 5.0G\n" "$CCACHE_DIR" > ~/.config/ccache/ccache.conf
+```
+
+### Optional Runtime / Debug Overrides
+```bash
+# Override auto-discovered libtpu.so path (checked in order: TPU_LIBRARY_PATH -> LIBTPU_PATH -> python dist/site-packages):
+export LIBTPU_PATH="$(python3 -c 'import libtpu; print(libtpu.get_library_path())')"
+# export TPU_LIBRARY_PATH="$LIBTPU_PATH"
+
+# Optional XLA/PJRT compiler dump & verbose logging when debugging StableHLO:
+# export XLA_FLAGS="--xla_dump_to=/tmp/xla_dump --xla_dump_hlo_as_text"
+# export TF_CPP_MIN_LOG_LEVEL=0
+```
+
+---
+
+## 4. Build and Test Commands
+
+### Configure (Out-of-Source on Local SSD, C++20, Ninja + Drive `ccache`)
+```bash
+export CCACHE_DIR="/content/drive/MyDrive/kokkos-dev/ccache"
+cmake -S /content/kokkos -B /content/kokkos/build -G Ninja \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_CXX_STANDARD=20 \
+  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+  -DKokkos_ENABLE_SERIAL=ON \
+  -DKokkos_ENABLE_TPU=ON \
+  -DKokkos_ENABLE_TESTS=ON
+```
+
+> Note: After adding, renaming, or removing `.cpp`/`.hpp` files under `core/src/TPU/`, re-run `cmake /content/kokkos/build` because `core/src/CMakeLists.txt` uses `append_glob`.
+
+### Build `kokkoscore` and TPU Unit Tests
+```bash
+export CCACHE_DIR="/content/drive/MyDrive/kokkos-dev/ccache"
+cmake --build /content/kokkos/build --target \
+  kokkoscore \
+  Kokkos_CoreUnitTest_TPU_Init \
+  Kokkos_CoreUnitTest_TPU_Memory \
+  Kokkos_CoreUnitTest_TPU_StableHLO \
+  -j"$(nproc)"
+```
+
+### Run TPU Unit Tests (Serially with `-j1` for Exclusive `/dev/vfio/0` Access)
+```bash
+fuser /dev/vfio/0 && echo "WARNING: TPU busy" || echo "TPU free"
+ctest --test-dir /content/kokkos/build -R "CoreUnitTest_TPU_" -j1 --output-on-failure -V
+```
+
+### Serial-Only Regression Check (`-DKokkos_ENABLE_TPU=OFF`)
+```bash
+export CCACHE_DIR="/content/drive/MyDrive/kokkos-dev/ccache"
+cmake -S /content/kokkos -B /content/kokkos/build-serial -G Ninja \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_CXX_STANDARD=20 \
+  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+  -DKokkos_ENABLE_SERIAL=ON \
+  -DKokkos_ENABLE_TPU=OFF \
+  -DKokkos_ENABLE_TESTS=OFF
+cmake --build /content/kokkos/build-serial --target kokkoscore -j"$(nproc)"
+rm -rf /content/kokkos/build-serial
+```
