@@ -20,7 +20,9 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <new>
 #include <ostream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -424,10 +426,22 @@ class TPURuntime {
       return nullptr;
     }
 
-    std::vector<uint8_t> zeros(size, 0);
+    std::vector<uint8_t> zeros;
+    try {
+      zeros.assign(size, 0);
+    } catch (std::bad_alloc const&) {
+      return nullptr;
+    } catch (std::length_error const&) {
+      return nullptr;
+    }
 
     std::lock_guard<std::mutex> lock(m_alloc_mutex);
-    PJRT_Buffer* buf = upload_u8_buffer_locked(zeros.data(), size);
+    PJRT_Buffer* buf = nullptr;
+    try {
+      buf = upload_u8_buffer_locked(zeros.data(), size);
+    } catch (std::runtime_error const&) {
+      return nullptr;
+    }
 
     const uintptr_t base = align_up(m_next_device_addr, kDeviceAddrAlignment);
     m_next_device_addr   = align_up(base + size, kDeviceAddrAlignment);

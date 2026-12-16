@@ -838,6 +838,33 @@ if(Kokkos_ENABLE_TPU)
   kokkos_add_executable_and_test(CoreUnitTest_TPU_PartitionSpace SOURCES UnitTestMainInit.cpp tpu/TestTPU_PartitionSpace.cpp)
   kokkos_add_executable_and_test(CoreUnitTest_TPU_ParallelFor SOURCES UnitTestMainInit.cpp tpu/TestTPU_ParallelFor.cpp)
   kokkos_add_executable_and_test(CoreUnitTest_TPU_ParallelReduce SOURCES UnitTestMainInit.cpp tpu/TestTPU_ParallelReduce.cpp)
+
+  # Whitelisted upstream Kokkos core unit tests validated on TPU
+  # Notes on excluded tests:
+  # - Concepts / CommonPolicyConstructors: await TeamPolicyInternal<TPU>
+  # - RangePolicyConstructors: GTest threadsafe death tests re-exec child
+  #   processes that contend for single-process /dev/vfio/0
+  # - ViewResize / WithoutInitializing: test non-trivial C++ struct device
+  #   constructors and ND ViewCopy functors (not yet lowered to StableHLO)
+  set(TPU_UPSTREAM_TEST_NAMES
+      DeepCopy_SameArgument
+      HostSharedPtr
+      ReducerCTADs
+      Timer
+      ViewBadAlloc
+      ViewCtorDimMatch
+      ViewCtorProp
+  )
+  set(tpu_dir ${CMAKE_CURRENT_BINARY_DIR}/tpu)
+  file(MAKE_DIRECTORY ${tpu_dir})
+  set(TPU_UPSTREAM_SOURCES)
+  foreach(Name IN LISTS TPU_UPSTREAM_TEST_NAMES)
+    set(file ${tpu_dir}/TestTPU_${Name}.cpp)
+    file(WRITE ${tpu_dir}/dummy.cpp "#include <TestTPU_Category.hpp>\n#include <Test${Name}.hpp>\n")
+    configure_file(${tpu_dir}/dummy.cpp ${file})
+    list(APPEND TPU_UPSTREAM_SOURCES ${file})
+  endforeach()
+  kokkos_add_executable_and_test(CoreUnitTest_TPU_Core SOURCES UnitTestMainInit.cpp ${TPU_UPSTREAM_SOURCES})
 endif()
 
 set(DEFAULT_DEVICE_SOURCES

@@ -1,0 +1,193 @@
+=== Step 5a: Upstream CoreUnitTest_TPU_Core (7 suites) on TPU v5e-1 ===
+Date: 2026-12-16T14:37:42Z
+TPU free
+
+--- Run 1: CoreUnitTest_TPU_Core ---
+Internal ctest changing into directory: /content/kokkos/build
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+Test project /content/kokkos/build
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 13
+    Start 13: Kokkos_CoreUnitTest_TPU_Core
+
+13: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Core
+13: Working Directory: /content/kokkos/build/core/unit_test
+13: Environment variable modifications: 
+13:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+13: Test timeout computed to be: 1500
+13: [==========] Running 17 tests from 2 test suites.
+13: [----------] Global test environment set-up.
+13: [----------] 5 tests from tpu_DeathTest
+13: [ RUN      ] tpu_DeathTest.deep_copy_same_view
+13: [       OK ] tpu_DeathTest.deep_copy_same_view (1 ms)
+13: [ RUN      ] tpu_DeathTest.view_construction_with_wrong_params_dyn
+13: /content/kokkos/core/unit_test/TestViewCtorDimMatch.hpp:87: Skipped
+13: only enforced when debug bound checks is enabled
+13: 
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_dyn (0 ms)
+13: [ RUN      ] tpu_DeathTest.view_construction_with_wrong_params_stat
+13: /content/kokkos/core/unit_test/TestViewCtorDimMatch.hpp:114: Skipped
+13: only enforced when debug bound checks is enabled
+13: 
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_stat (0 ms)
+13: [ RUN      ] tpu_DeathTest.view_construction_with_wrong_params_mix
+13: /content/kokkos/core/unit_test/TestViewCtorDimMatch.hpp:141: Skipped
+13: only enforced when debug bound checks is enabled
+13: 
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_mix (0 ms)
+13: [ RUN      ] tpu_DeathTest.view_construction_with_wrong_static_extents
+13: /content/kokkos/core/unit_test/TestViewCtorDimMatch.hpp:171: Skipped
+13: only enforced when debug bound checks is enabled
+13: 
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_static_extents (0 ms)
+13: [----------] 5 tests from tpu_DeathTest (1 ms total)
+13: 
+13: [----------] 12 tests from tpu
+13: [ RUN      ] tpu.host_shared_ptr_use_count
+13: [       OK ] tpu.host_shared_ptr_use_count (0 ms)
+13: [ RUN      ] tpu.host_shared_ptr_get
+13: [       OK ] tpu.host_shared_ptr_get (0 ms)
+13: [ RUN      ] tpu.host_shared_ptr_use_count_under_contention
+13: [       OK ] tpu.host_shared_ptr_use_count_under_contention (0 ms)
+13: [ RUN      ] tpu.timer
+13: [       OK ] tpu.timer (20 ms)
+13: [ RUN      ] tpu.view_bad_alloc
+13: [       OK ] tpu.view_bad_alloc (0 ms)
+13: [ RUN      ] tpu.vcp_empty_traits
+13: [       OK ] tpu.vcp_empty_traits (0 ms)
+13: [ RUN      ] tpu.is_view_label
+13: [       OK ] tpu.is_view_label (0 ms)
+13: [ RUN      ] tpu.vcp_label_base_traits
+13: [       OK ] tpu.vcp_label_base_traits (0 ms)
+13: [ RUN      ] tpu.vcp_label_traits
+13: [       OK ] tpu.vcp_label_traits (0 ms)
+13: [ RUN      ] tpu.view_alloc_can_perfect_forward_label
+13: [       OK ] tpu.view_alloc_can_perfect_forward_label (0 ms)
+13: [ RUN      ] tpu.vcp_label_copy_constructor
+13: [       OK ] tpu.vcp_label_copy_constructor (0 ms)
+13: [ RUN      ] tpu.vcp_pointer_add_property
+13: [       OK ] tpu.vcp_pointer_add_property (0 ms)
+13: [----------] 12 tests from tpu (20 ms total)
+13: 
+13: [----------] Global test environment tear-down
+13: [==========] 17 tests from 2 test suites ran. (22 ms total)
+13: [  PASSED  ] 13 tests.
+13: [  SKIPPED ] 4 tests, listed below:
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_dyn
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_stat
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_mix
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_static_extents
+1/1 Test #13: Kokkos_CoreUnitTest_TPU_Core .....   Passed    2.72 sec
+
+The following tests passed:
+	Kokkos_CoreUnitTest_TPU_Core
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+Kokkos    =   2.72 sec*proc (1 test)
+
+Total Test time (real) =   2.72 sec
+
+--- Run 2: Repeat CoreUnitTest_TPU_Core (verify clean teardown) ---
+Internal ctest changing into directory: /content/kokkos/build
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+Test project /content/kokkos/build
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 13
+    Start 13: Kokkos_CoreUnitTest_TPU_Core
+
+13: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Core
+13: Working Directory: /content/kokkos/build/core/unit_test
+13: Environment variable modifications: 
+13:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+13: Test timeout computed to be: 1500
+13: [==========] Running 17 tests from 2 test suites.
+13: [----------] Global test environment set-up.
+13: [----------] 5 tests from tpu_DeathTest
+13: [ RUN      ] tpu_DeathTest.deep_copy_same_view
+13: [       OK ] tpu_DeathTest.deep_copy_same_view (1 ms)
+13: [ RUN      ] tpu_DeathTest.view_construction_with_wrong_params_dyn
+13: /content/kokkos/core/unit_test/TestViewCtorDimMatch.hpp:87: Skipped
+13: only enforced when debug bound checks is enabled
+13: 
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_dyn (0 ms)
+13: [ RUN      ] tpu_DeathTest.view_construction_with_wrong_params_stat
+13: /content/kokkos/core/unit_test/TestViewCtorDimMatch.hpp:114: Skipped
+13: only enforced when debug bound checks is enabled
+13: 
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_stat (0 ms)
+13: [ RUN      ] tpu_DeathTest.view_construction_with_wrong_params_mix
+13: /content/kokkos/core/unit_test/TestViewCtorDimMatch.hpp:141: Skipped
+13: only enforced when debug bound checks is enabled
+13: 
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_mix (0 ms)
+13: [ RUN      ] tpu_DeathTest.view_construction_with_wrong_static_extents
+13: /content/kokkos/core/unit_test/TestViewCtorDimMatch.hpp:171: Skipped
+13: only enforced when debug bound checks is enabled
+13: 
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_static_extents (0 ms)
+13: [----------] 5 tests from tpu_DeathTest (1 ms total)
+13: 
+13: [----------] 12 tests from tpu
+13: [ RUN      ] tpu.host_shared_ptr_use_count
+13: [       OK ] tpu.host_shared_ptr_use_count (0 ms)
+13: [ RUN      ] tpu.host_shared_ptr_get
+13: [       OK ] tpu.host_shared_ptr_get (0 ms)
+13: [ RUN      ] tpu.host_shared_ptr_use_count_under_contention
+13: [       OK ] tpu.host_shared_ptr_use_count_under_contention (0 ms)
+13: [ RUN      ] tpu.timer
+13: [       OK ] tpu.timer (20 ms)
+13: [ RUN      ] tpu.view_bad_alloc
+13: [       OK ] tpu.view_bad_alloc (0 ms)
+13: [ RUN      ] tpu.vcp_empty_traits
+13: [       OK ] tpu.vcp_empty_traits (0 ms)
+13: [ RUN      ] tpu.is_view_label
+13: [       OK ] tpu.is_view_label (0 ms)
+13: [ RUN      ] tpu.vcp_label_base_traits
+13: [       OK ] tpu.vcp_label_base_traits (0 ms)
+13: [ RUN      ] tpu.vcp_label_traits
+13: [       OK ] tpu.vcp_label_traits (0 ms)
+13: [ RUN      ] tpu.view_alloc_can_perfect_forward_label
+13: [       OK ] tpu.view_alloc_can_perfect_forward_label (0 ms)
+13: [ RUN      ] tpu.vcp_label_copy_constructor
+13: [       OK ] tpu.vcp_label_copy_constructor (0 ms)
+13: [ RUN      ] tpu.vcp_pointer_add_property
+13: [       OK ] tpu.vcp_pointer_add_property (0 ms)
+13: [----------] 12 tests from tpu (20 ms total)
+13: 
+13: [----------] Global test environment tear-down
+13: [==========] 17 tests from 2 test suites ran. (22 ms total)
+13: [  PASSED  ] 13 tests.
+13: [  SKIPPED ] 4 tests, listed below:
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_dyn
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_stat
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_mix
+13: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_static_extents
+1/1 Test #13: Kokkos_CoreUnitTest_TPU_Core .....   Passed    2.76 sec
+
+The following tests passed:
+	Kokkos_CoreUnitTest_TPU_Core
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+Kokkos    =   2.76 sec*proc (1 test)
+
+Total Test time (real) =   2.76 sec
