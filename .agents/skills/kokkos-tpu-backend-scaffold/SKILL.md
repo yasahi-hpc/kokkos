@@ -71,7 +71,7 @@ Implemented layout under `core/src/TPU/` (mirroring `core/src/HIP/`, `core/src/O
       initialize_space_factory<Experimental::TPU>("190_TPU");
   }
   ```
-- `Kokkos_TPU_Instance.hpp` / `Kokkos_TPU_Instance.cpp` — `Impl::TPUInternal` managing process-wide `dlopen` of `libtpu.so` (`std::call_once` + `PJRT_Plugin_Initialize`, kept open for process lifetime), `const PJRT_Api*`, `PJRT_Client*`, addressable `PJRT_Device*`, a mutex-protected synthetic 256B-aligned HBM `U8` allocation registry (`m_allocations`) with per-allocation on-device typed `PJRT_Buffer*` residency (`TypedResidentBuffer` + lazy `raw_dirty` sync), pending async `PJRT_Event*` queue (`m_pending_events`, drained by `fence()` / `impl_static_fence()` / host-sync transfers / `~TPUInternal()`), transfer/event stats counters, and a `PJRT_LoadedExecutable*` compile cache (`m_executable_cache`). Destroys all pending events, buffers, and cached executables **before** `PJRT_Client_Destroy`.
+- `Kokkos_TPU_Instance.hpp` / `Kokkos_TPU_Instance.cpp` — Splits process-shared `TPURuntime` (`std::shared_ptr<TPURuntime>`, managing process-wide `dlopen` of `libtpu.so` via `std::call_once` + `PJRT_Plugin_Initialize`, `const PJRT_Api*`, `PJRT_Client*`, addressable `PJRT_Device*`, synthetic 256B-aligned HBM allocation registry with typed `PJRT_Buffer*` residency, transfer stats, `PJRT_LoadedExecutable*` compile cache, and active instance registry) from per-instance `Impl::TPUInternal` (owning `instance_id()` and per-instance `m_pending_events`, drained per-instance by `fence()` / `~TPUInternal()` and across all instances by `impl_static_fence()` / host-sync transfers). Destroys all pending events, buffers, and cached executables **before** `PJRT_Client_Destroy`.
 - `Kokkos_TPU_Space.hpp` / `Kokkos_TPU_Space.cpp` — `Kokkos::Experimental::TPUSpace` and `MemorySpaceAccess` specializations (`HostSpace` <-> `TPUSpace`: `accessible = false`, `assignable = false`; `TPUSpace` <-> `TPUSpace`: `accessible = true`, `assignable = true`).
 - `Kokkos_TPU_SharedAllocationRecord.cpp` — Explicit instantiation via `KOKKOS_IMPL_HOST_INACCESSIBLE_SHARED_ALLOCATION_RECORD_EXPLICIT_INSTANTIATION(Kokkos::Experimental::TPUSpace)` (required because `TPUSpace` is host-inaccessible).
 - `Kokkos_TPU_DeepCopy.hpp` / `Kokkos_TPU_DeepCopy.cpp` — All 6 `Impl::DeepCopy` specializations (`HostSpace` <-> `TPUSpace`, `TPUSpace` <-> `TPUSpace`, for `TPU` and generic `ExecutionSpace`).
@@ -102,6 +102,7 @@ Active TPU unit tests under `core/unit_test/`:
   - `CoreUnitTest_TPU_Memory` (`UnitTestMainInit.cpp` + `tpu/TestTPU_Memory.cpp`)
   - `CoreUnitTest_TPU_StableHLO` (`UnitTestMainInit.cpp` + `tpu/TestTPU_StableHLO.cpp`)
   - `CoreUnitTest_TPU_Fence` (`UnitTestMainInit.cpp` + `tpu/TestTPU_Fence.cpp`)
+  - `CoreUnitTest_TPU_PartitionSpace` (`UnitTestMainInit.cpp` + `tpu/TestTPU_PartitionSpace.cpp`)
 
 ## Verification Commands
 1. Verify all new files have SPDX headers and clean formatting:

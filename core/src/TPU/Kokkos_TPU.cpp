@@ -53,7 +53,7 @@ void TPU::impl_static_fence(std::string const& name) {
           GlobalDeviceSynchronization,
       [&]() {
         if (Impl::TPUInternal::default_instance.get() != nullptr) {
-          Impl::TPUInternal::default_instance->drain_pending_events();
+          Impl::TPUInternal::default_instance->drain_all_instances();
         }
       });
 }
@@ -73,6 +73,20 @@ int TPU::impl_num_devices() {
     return Impl::TPUInternal::default_instance->num_devices();
   }
   return 1;
+}
+
+TPU TPU::impl_create_instance(TPU const& base) {
+  Kokkos::Impl::check_execution_space_constructor_precondition(name());
+  auto* base_internal = base.impl_internal_space_instance();
+  if (base_internal == nullptr) {
+    base_internal = Impl::TPUInternal::default_instance.get();
+  }
+  if (base_internal == nullptr) {
+    Kokkos::Impl::throw_runtime_exception(
+        "Kokkos::Experimental::TPU::impl_create_instance called while TPU "
+        "backend is not initialized");
+  }
+  return TPU(Impl::TPUInternal::create_partition_instance(*base_internal));
 }
 
 uint32_t TPU::impl_instance_id() const noexcept {

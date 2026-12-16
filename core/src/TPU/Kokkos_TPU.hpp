@@ -22,6 +22,8 @@ static_assert(false,
 #include <cstdint>
 #include <iosfwd>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace Kokkos {
 
@@ -29,6 +31,9 @@ namespace Experimental {
 
 class TPU {
   Kokkos::Impl::HostSharedPtr<Impl::TPUInternal> m_space_instance;
+
+  explicit TPU(Kokkos::Impl::HostSharedPtr<Impl::TPUInternal> instance)
+      : m_space_instance(std::move(instance)) {}
 
   friend bool operator==(TPU const& lhs, TPU const& rhs) {
     return lhs.impl_internal_space_instance() ==
@@ -73,11 +78,26 @@ class TPU {
   int tpu_device() const noexcept;
   static int impl_num_devices();
 
+  static TPU impl_create_instance(TPU const& base);
+
   uint32_t impl_instance_id() const noexcept;
   Impl::TPUInternal* impl_internal_space_instance() const noexcept {
     return m_space_instance.get();
   }
 };
+
+namespace Impl {
+template <class T>
+std::vector<TPU> impl_partition_space(const TPU& base_instance,
+                                      const std::vector<T>& weights) {
+  std::vector<TPU> instances;
+  instances.reserve(weights.size());
+  for (size_t i = 0; i < weights.size(); ++i) {
+    instances.push_back(TPU::impl_create_instance(base_instance));
+  }
+  return instances;
+}
+}  // namespace Impl
 
 }  // namespace Experimental
 

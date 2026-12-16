@@ -30,13 +30,13 @@
   - `core/src/impl/Kokkos_Core.cpp` (`get_device_count()` -> `TPU::impl_num_devices()`, `Kokkos::device_id()` -> `TPU().tpu_device()`)
 
 ### 1.3 TPU Backend Implementation (`core/src/TPU/`)
-- `Kokkos_TPU.hpp` / `Kokkos_TPU.cpp`: `Kokkos::Experimental::TPU` execution space satisfying all `ExecSpaceManager` compile-time contracts (`sizeof(TPU) <= 2 * sizeof(void*)` via `HostSharedPtr<Impl::TPUInternal>`, regular type, `impl_initialize`/`impl_finalize`, `fence`, `impl_static_fence`, `print_configuration`, `concurrency`, `tpu_device`, `impl_num_devices`, `DeviceTypeTraits<TPU>`, factory `"190_TPU"`).
-- `Kokkos_TPU_Instance.hpp` / `Kokkos_TPU_Instance.cpp`: `Impl::TPUInternal` handling:
+- `Kokkos_TPU.hpp` / `Kokkos_TPU.cpp`: `Kokkos::Experimental::TPU` execution space satisfying all `ExecSpaceManager` compile-time contracts (`sizeof(TPU) <= 2 * sizeof(void*)` via `HostSharedPtr<Impl::TPUInternal>`, regular type, `impl_initialize`/`impl_finalize`, `fence`, `impl_static_fence`, `print_configuration`, `concurrency`, `tpu_device`, `impl_num_devices`, `impl_create_instance`, `Impl::impl_partition_space` for `Kokkos::Experimental::partition_space`, `DeviceTypeTraits<TPU>`, factory `"190_TPU"`).
+- `Kokkos_TPU_Instance.hpp` / `Kokkos_TPU_Instance.cpp`: Splits process-shared `TPURuntime` (`std::shared_ptr<TPURuntime>`) from per-instance `Impl::TPUInternal`, handling:
   - Dynamic loading of `libtpu.so` (`TPU_LIBRARY_PATH` -> `LIBTPU_PATH` -> `/usr/local/lib/python*/{dist,site}-packages/libtpu/libtpu.so` -> `libtpu.so`) with process-wide handle retention and one-time `PJRT_Plugin_Initialize`.
   - `PJRT_Client` lifecycle (`PJRT_Client_Create` / `PJRT_Client_Destroy`), platform/device metadata queries, and addressable device selection.
   - Mutex-protected HBM allocation registry mapping synthetic 256B-aligned device addresses (`0x100000000000+`) to `U8[size]` `PJRT_Buffer*` handles on TPU HBM plus an optional on-device resident typed `PJRT_Buffer*` slice (`TypedResidentBuffer` with lazy `raw_dirty` sync), supporting `SharedAllocationHeader` offset arithmetic, subviews, direct typed `H2D`/`D2H` fast paths, zero-roundtrip chained/in-place StableHLO execution, and transfer/residency counters (`host_to_device_transfer_count`, `device_to_host_transfer_count`, `typed_resident_hit_count`, `live_pjrt_buffer_count`).
   - Per-instance `PJRT_LoadedExecutable*` compilation cache (using minimal 6-byte serialized `xla::CompileOptionsProto` `{0x1a, 0x04, 0x20, 0x01, 0x28, 0x01}` for `num_replicas=1, num_partitions=1`), with deterministic destruction of all buffers and executables before `PJRT_Client_Destroy`.
-  - Pending async `PJRT_Event*` queue (`m_pending_events`) with deferred reclamation of temporary input and retired output `PJRT_Buffer*` handles, drained by `TPU::fence()`, `TPU::impl_static_fence()`, host-sync transfers (`DeepCopy`/`ZeroMemset`/`deallocate`), and `~TPUInternal()`.
+  - Per-instance pending async `PJRT_Event*` queue (`m_pending_events`) with deferred reclamation of temporary input and retired output `PJRT_Buffer*` handles, drained per-instance by `TPU::fence()` / `~TPUInternal()`, and across all active instances by `TPU::impl_static_fence()` and host-sync transfers (`DeepCopy`/`ZeroMemset`/`deallocate`).
 - `Kokkos_TPU_Error.hpp`: Internal helpers for `PJRT_Error*` formatting/destruction (`KOKKOS_IMPL_TPU_PJRT_SAFE_CALL`), `PJRT_Event*` await+destroy (`KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT`), and `PJRT_Buffer_Delete` + `PJRT_Buffer_Destroy`.
 - `Kokkos_TPU_Space.hpp` / `Kokkos_TPU_Space.cpp` & `Kokkos_TPU_SharedAllocationRecord.cpp`: `Kokkos::Experimental::TPUSpace` (`HostInaccessibleSharedAllocationRecordCommon<TPUSpace>`, `MemorySpaceAccess` traits, Kokkos Tools allocation profiling hooks).
 - `Kokkos_TPU_DeepCopy.hpp` / `Kokkos_TPU_DeepCopy.cpp`: All 6 `Kokkos::Impl::DeepCopy` specializations (`H2D`, `D2H`, `D2D` for `TPU` and generic `ExecutionSpace`).
@@ -50,6 +50,7 @@
   - `Kokkos_CoreUnitTest_TPU_Memory` (`core/unit_test/tpu/TestTPU_Memory.cpp`)
   - `Kokkos_CoreUnitTest_TPU_StableHLO` (`core/unit_test/tpu/TestTPU_StableHLO.cpp`)
   - `Kokkos_CoreUnitTest_TPU_Fence` (`core/unit_test/tpu/TestTPU_Fence.cpp`)
+  - `Kokkos_CoreUnitTest_TPU_PartitionSpace` (`core/unit_test/tpu/TestTPU_PartitionSpace.cpp`)
 - Updated all 5 skills under `.agents/skills/` and memory log `.agents/memory/ARCHITECTURE_LOG.md` (mirrored to Google Drive).
 
 ---
@@ -65,13 +66,14 @@
 | 5. StableHLO Execution | `Kokkos_CoreUnitTest_TPU_StableHLO` (3 initial tests: AXPY and sum reduction vs `Kokkos::Serial` for `N=1,137,65536`, 100-iter cached executable loop) | 3/3 suites (9/9 GTest cases) Passed | `.agents/logs/05_tpu_stablehlo_test.log` |
 | 6. Typed HBM Residency | `Kokkos_CoreUnitTest_TPU_StableHLO` (5 tests: + `chained_ops_zero_host_roundtrips`, `in_place_update_and_h2d_coherence`, 100-iter loop transfer assertions) + full `CoreUnitTest_TPU_*` suite & repeat run | 3/3 suites (11/11 GTest cases) Passed; 0 D2H on chained/in-place/100-iter loops (~16–23ms vs ~63–75ms), 0 leaked `PJRT_Buffer*` | `.agents/logs/06_tpu_typed_residency_test.log` |
 | 7. Async Events & `fence()` | `Kokkos_CoreUnitTest_TPU_Fence` (4 tests: instance `fence()`, global `Kokkos::fence()`, implicit `deep_copy` drain, 50-op async burst zero-leak) + full 4-suite `CoreUnitTest_TPU_*` run & repeat teardown | 4/4 suites (15/15 GTest cases) Passed; 100-iter async AXPY dropped to 6 ms, 0 leaked events/buffers | `.agents/logs/07_tpu_async_fence_test.log` |
+| 8. Multi-Instance `partition_space` | `Kokkos_CoreUnitTest_TPU_PartitionSpace` (3 tests: distinct instances sharing `TPURuntime`, independent per-instance `fence()` vs global `Kokkos::fence()`, scoped instance teardown) + full 5-suite run & repeat teardown | 5/5 suites (18/18 GTest cases) Passed; independent queues verified, 0 leaked events/buffers | `.agents/logs/08_tpu_partition_space_test.log` |
 
 ### Planned Next Steps (Roadmap)
 1. **Completed (`10938fd8a`):** On-device typed `PJRT_Buffer*` residency eliminating host round-trips across chained, repeated, and in-place StableHLO executions.
 2. **Completed (`90a5898e0`):** Async `PJRT_Event*` tracking and deferred buffer reclamation drained by `TPU::fence()`, `TPU::impl_static_fence()`, host-sync transfers, and teardown (`CoreUnitTest_TPU_Fence`).
-3. **Multi-Instance Execution Spaces:** Support distinct `TPU` instances with independent event queues sharing the process-wide `PJRT_Client*` (including `Kokkos::Experimental::partition_space`).
+3. **Completed (Step 3):** Multi-instance execution spaces (`TPURuntime` vs per-instance `TPUInternal`, `Kokkos::Experimental::partition_space`, independent `fence()` queues, `CoreUnitTest_TPU_PartitionSpace`).
 4. **Kokkos `ParallelFor` / `ParallelReduce` Dispatch:** Lower Kokkos range operations to StableHLO (either via C++20 expression/tracing proxy DSL or compiler-assisted MLIR lowering).
-5. **Incremental Upstream Core Unit Tests:** Enable `SharedAlloc`, `Concepts`, `ViewAPI_*`, `DeepCopy*`, `RangePolicy*`, and `Reducers_*` in `core/unit_test/CMakeLists.txt`.
+5. **Incremental Upstream Core Unit Tests:** Enable `SharedAlloc`, `Concepts`, `ExecSpacePartitioning`, `ViewAPI_*`, `DeepCopy*`, `RangePolicy*`, and `Reducers_*` in `core/unit_test/CMakeLists.txt`.
 
 ### Key Commits on `tpu-dev`
 - `1c173a2e8`: Vendor OpenXLA `pjrt_c_api.h` (ABI `0.116`) and verify C++20 `dlopen`
@@ -138,6 +140,7 @@ cmake --build /content/kokkos/build --target \
   Kokkos_CoreUnitTest_TPU_Memory \
   Kokkos_CoreUnitTest_TPU_StableHLO \
   Kokkos_CoreUnitTest_TPU_Fence \
+  Kokkos_CoreUnitTest_TPU_PartitionSpace \
   -j"$(nproc)"
 ```
 
