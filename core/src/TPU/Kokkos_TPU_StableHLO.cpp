@@ -254,11 +254,27 @@ void tpu_execute_stablehlo(TPU const& exec, std::string const& mlir_module,
           "pointer");
     }
 
+    std::vector<int64_t> minor_to_major;
+    PJRT_Buffer_MemoryLayout host_layout{};
     PJRT_Buffer_ToHostBuffer_Args to_host_args{};
     to_host_args.struct_size = PJRT_Buffer_ToHostBuffer_Args_STRUCT_SIZE;
     to_host_args.src         = output_guard.buffers[i];
     to_host_args.dst         = out.ptr;
     to_host_args.dst_size    = nbytes;
+    if (out.dims.size() >= 2) {
+      minor_to_major.resize(out.dims.size());
+      for (size_t d = 0; d < out.dims.size(); ++d) {
+        minor_to_major[d] = static_cast<int64_t>(out.dims.size() - 1 - d);
+      }
+      host_layout.struct_size = PJRT_Buffer_MemoryLayout_STRUCT_SIZE;
+      host_layout.type        = PJRT_Buffer_MemoryLayout_Type_Tiled;
+      host_layout.tiled.struct_size =
+          PJRT_Buffer_MemoryLayout_Tiled_STRUCT_SIZE;
+      host_layout.tiled.minor_to_major      = minor_to_major.data();
+      host_layout.tiled.minor_to_major_size = minor_to_major.size();
+      host_layout.tiled.num_tiles           = 0;
+      to_host_args.host_layout              = &host_layout;
+    }
 
     KOKKOS_IMPL_TPU_PJRT_SAFE_CALL(
         api, api->PJRT_Buffer_ToHostBuffer(&to_host_args));

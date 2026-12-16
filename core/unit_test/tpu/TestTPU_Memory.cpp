@@ -347,4 +347,193 @@ TEST(tpu_memory, view_fill_chained_with_parallel_for_and_reduce) {
   EXPECT_EQ(internal->live_allocation_count(), baseline_allocs);
 }
 
+TEST(tpu_memory, view_copy_layout_transpose_and_convert_zero_d2h) {
+  Kokkos::Experimental::TPU tpu;
+  auto* internal = tpu.impl_internal_space_instance();
+  ASSERT_NE(internal, nullptr);
+  const size_t baseline_allocs = internal->live_allocation_count();
+
+  {
+    // 2D LayoutRight <-> LayoutLeft on-device StableHLO transpose (0 D2H).
+    constexpr size_t M = 13;
+    constexpr size_t N = 19;
+    Kokkos::View<float**, Kokkos::LayoutRight, Kokkos::Experimental::TPUSpace>
+        d_right("d_right", M, N);
+    Kokkos::View<float**, Kokkos::LayoutLeft, Kokkos::Experimental::TPUSpace>
+        d_left("d_left", M, N);
+    Kokkos::View<float**, Kokkos::LayoutRight, Kokkos::Experimental::TPUSpace>
+        d_back("d_back", M, N);
+
+    auto h_right = Kokkos::create_mirror_view(d_right);
+    for (size_t i = 0; i < M; ++i) {
+      for (size_t j = 0; j < N; ++j) {
+        h_right(i, j) = static_cast<float>(i * 100 + j) + 0.5f;
+      }
+    }
+    Kokkos::deep_copy(d_right, h_right);
+
+    // First transpose promotes host-uploaded U8 d_right to typed F32[13, 19]
+    // once; subsequent chained transposes stay 100% resident with 0 D2H.
+    Kokkos::deep_copy(tpu, d_left, d_right);
+    internal->reset_transfer_stats();
+    Kokkos::deep_copy(tpu, d_back, d_left);
+    Kokkos::deep_copy(tpu, d_left, d_back);
+    EXPECT_EQ(internal->device_to_host_transfer_count(), 0u);
+    EXPECT_GE(internal->typed_resident_hit_count(), 2u);
+
+    auto h_left =
+        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_left);
+    auto h_back =
+        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_back);
+    for (size_t i = 0; i < M; ++i) {
+      for (size_t j = 0; j < N; ++j) {
+        ASSERT_FLOAT_EQ(h_left(i, j), h_right(i, j))
+            << "(" << i << "," << j << ")";
+        ASSERT_FLOAT_EQ(h_back(i, j), h_right(i, j))
+            << "(" << i << "," << j << ")";
+      }
+    }
+
+    // 3D LayoutRight -> LayoutLeft on-device transpose (double).
+    constexpr size_t D0 = 5, D1 = 7, D2 = 11;
+    Kokkos::View<double***, Kokkos::LayoutRight, Kokkos::Experimental::TPUSpace>
+        d3_r("d3_r", D0, D1, D2);
+    Kokkos::View<double***, Kokkos::LayoutLeft, Kokkos::Experimental::TPUSpace>
+        d3_l("d3_l", D0, D1, D2);
+    auto h3_r = Kokkos::create_mirror_view(d3_r);
+    for (size_t i = 0; i < D0; ++i) {
+      for (size_t j = 0; j < D1; ++j) {
+        for (size_t k = 0; k < D2; ++k) {
+          h3_r(i, j, k) = static_cast<double>(i * 1000 + j * 100 + k) * 0.25;
+        }
+      }
+    }
+    Kokkos::deep_copy(d3_r, h3_r);
+
+    Kokkos::deep_copy(tpu, d3_l, d3_r);
+    internal->reset_transfer_stats();
+    Kokkos::deep_copy(tpu, d3_r, d3_l);
+    Kokkos::deep_copy(tpu, d3_l, d3_r);
+    EXPECT_EQ(internal->device_to_host_transfer_count(), 0u);
+    EXPECT_GE(internal->typed_resident_hit_count(), 2u);
+
+    auto h3_l = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d3_l);
+    for (size_t i = 0; i < D0; ++i) {
+      for (size_t j = 0; j < D1; ++j) {
+        for (size_t k = 0; k < D2; ++k) {
+          ASSERT_DOUBLE_EQ(h3_l(i, j, k), h3_r(i, j, k))
+              << "(" << i << "," << j << "," << k << ")";
+        }
+      }
+    }
+
+    // Mixed-dtype LayoutRight -> LayoutLeft (int32_t -> float) via convert +
+    // transpose on TPU HBM (0 D2H).
+    Kokkos::View<int32_t**, Kokkos::LayoutRight, Kokkos::Experimental::TPUSpace>
+        d_i32("d_i32", M, N);
+    Kokkos::View<float**, Kokkos::LayoutLeft, Kokkos::Experimental::TPUSpace>
+        d_f32("d_f32", M, N);
+    auto h_i32 = Kokkos::create_mirror_view(d_i32);
+    for (size_t i = 0; i < M; ++i) {
+      for (size_t j = 0; j < N; ++j) {
+        h_i32(i, j) = static_cast<int32_t>(i * 17 - j * 3);
+      }
+    }
+    Kokkos::deep_copy(d_i32, h_i32);
+
+    Kokkos::deep_copy(tpu, d_f32, d_i32);
+    internal->reset_transfer_stats();
+    Kokkos::deep_copy(tpu, d_f32, d_i32);
+    EXPECT_EQ(internal->device_to_host_transfer_count(), 0u);
+    EXPECT_GE(internal->typed_resident_hit_count(), 1u);
+
+    auto h_f32 =
+        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_f32);
+    for (size_t i = 0; i < M; ++i) {
+      for (size_t j = 0; j < N; ++j) {
+        ASSERT_FLOAT_EQ(h_f32(i, j), static_cast<float>(h_i32(i, j)))
+            << "(" << i << "," << j << ")";
+      }
+    }
+  }
+
+  EXPECT_EQ(internal->live_allocation_count(), baseline_allocs);
+}
+
+TEST(tpu_memory, view_copy_and_fill_strided_subviews) {
+  Kokkos::Experimental::TPU tpu;
+  auto* internal = tpu.impl_internal_space_instance();
+  ASSERT_NE(internal, nullptr);
+  const size_t baseline_allocs = internal->live_allocation_count();
+
+  {
+    constexpr size_t R = 10;
+    constexpr size_t C = 12;
+    Kokkos::View<float**, Kokkos::LayoutRight, Kokkos::Experimental::TPUSpace>
+        d_mat("d_mat", R, C);
+    auto h_mat = Kokkos::create_mirror_view(d_mat);
+    for (size_t i = 0; i < R; ++i) {
+      for (size_t j = 0; j < C; ++j) {
+        h_mat(i, j) = static_cast<float>(i * 100 + j);
+      }
+    }
+    Kokkos::deep_copy(d_mat, h_mat);
+
+    // 1) Strided 1D column fill: deep_copy(col3, -7.5f).
+    auto d_col3 = Kokkos::subview(d_mat, Kokkos::ALL, size_t{3});
+    Kokkos::deep_copy(d_col3, -7.5f);
+
+    // 2) Strided 1D -> contiguous 1D ViewCopy.
+    Kokkos::View<float*, Kokkos::Experimental::TPUSpace> d_extracted("d_ext",
+                                                                     R);
+    Kokkos::deep_copy(d_extracted, d_col3);
+    auto h_extracted =
+        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_extracted);
+    for (size_t i = 0; i < R; ++i) {
+      ASSERT_FLOAT_EQ(h_extracted(i), -7.5f) << "i=" << i;
+    }
+
+    // 3) Strided 1D -> strided 1D ViewCopy (col 1 -> col 7).
+    auto d_col1 = Kokkos::subview(d_mat, Kokkos::ALL, size_t{1});
+    auto d_col7 = Kokkos::subview(d_mat, Kokkos::ALL, size_t{7});
+    Kokkos::deep_copy(d_col7, d_col1);
+
+    // 4) Strided 2D interior tile fill & copy into contiguous 2D View.
+    auto d_tile = Kokkos::subview(d_mat, Kokkos::make_pair(size_t{2}, size_t{6}),
+                                  Kokkos::make_pair(size_t{4}, size_t{7}));
+    Kokkos::deep_copy(d_tile, 99.25f);
+
+    Kokkos::View<float**, Kokkos::LayoutRight, Kokkos::Experimental::TPUSpace>
+        d_tile_copy("d_tile_copy", 4, 3);
+    Kokkos::deep_copy(d_tile_copy, d_tile);
+    auto h_tile_copy =
+        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_tile_copy);
+    for (size_t i = 0; i < 4; ++i) {
+      for (size_t j = 0; j < 3; ++j) {
+        ASSERT_FLOAT_EQ(h_tile_copy(i, j), 99.25f);
+      }
+    }
+
+    // Verify full matrix preserves every untouched element.
+    auto h_check =
+        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_mat);
+    for (size_t i = 0; i < R; ++i) {
+      for (size_t j = 0; j < C; ++j) {
+        float expected = static_cast<float>(i * 100 + j);
+        if (j == 3) {
+          expected = -7.5f;
+        } else if (j == 7) {
+          expected = static_cast<float>(i * 100 + 1);
+        } else if (i >= 2 && i < 6 && j >= 4 && j < 7) {
+          expected = 99.25f;
+        }
+        ASSERT_FLOAT_EQ(h_check(i, j), expected)
+            << "(" << i << "," << j << ")";
+      }
+    }
+  }
+
+  EXPECT_EQ(internal->live_allocation_count(), baseline_allocs);
+}
+
 }  // namespace

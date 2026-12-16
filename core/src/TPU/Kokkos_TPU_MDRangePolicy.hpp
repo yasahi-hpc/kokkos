@@ -7,7 +7,7 @@
 #include <KokkosExp_MDRangePolicy.hpp>
 #include <Kokkos_Parallel.hpp>
 #include <TPU/Kokkos_TPU.hpp>
-#include <TPU/Kokkos_TPU_ParallelFor_Range.hpp>
+#include <TPU/Kokkos_TPU_ViewOps.hpp>
 #include <impl/Kokkos_Error.hpp>
 
 namespace Kokkos {
@@ -43,8 +43,9 @@ class ParallelFor<Functor, Kokkos::MDRangePolicy<Traits...>,
       return;
     }
     if constexpr (IsTPUViewFill<Functor>::value) {
-      tpu_execute_contiguous_view_fill(m_policy.space(), m_functor.a,
-                                       m_functor.val);
+      tpu_execute_view_fill(m_policy.space(), m_functor.a, m_functor.val);
+    } else if constexpr (IsTPUViewCopy<Functor>::value) {
+      tpu_execute_view_copy(m_policy.space(), m_functor.a, m_functor.b);
     } else {
       Kokkos::Impl::throw_runtime_exception(
           "Kokkos::Experimental::TPU: ParallelFor<MDRangePolicy> for arbitrary "

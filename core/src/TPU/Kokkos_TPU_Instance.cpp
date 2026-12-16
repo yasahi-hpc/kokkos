@@ -968,11 +968,41 @@ class TPURuntime {
     if (size == 0) {
       return;
     }
+
+    // Always request standard C-order row-major layout (minor_to_major =
+    // {rank - 1, ..., 0}) for ND buffers so zero-copy XLA device layouts
+    // (e.g., from stablehlo.transpose) are materialized in logical C order.
+    size_t num_dims = 0;
+    if (m_api->PJRT_Buffer_Dimensions != nullptr) {
+      PJRT_Buffer_Dimensions_Args dim_args{};
+      dim_args.struct_size = PJRT_Buffer_Dimensions_Args_STRUCT_SIZE;
+      dim_args.buffer      = buffer;
+      KOKKOS_IMPL_TPU_PJRT_SAFE_CALL(m_api,
+                                     m_api->PJRT_Buffer_Dimensions(&dim_args));
+      num_dims = dim_args.num_dims;
+    }
+
+    std::vector<int64_t> minor_to_major;
+    PJRT_Buffer_MemoryLayout host_layout{};
     PJRT_Buffer_ToHostBuffer_Args args{};
     args.struct_size = PJRT_Buffer_ToHostBuffer_Args_STRUCT_SIZE;
     args.src         = buffer;
     args.dst         = host_dst;
     args.dst_size    = size;
+    if (num_dims >= 2) {
+      minor_to_major.resize(num_dims);
+      for (size_t i = 0; i < num_dims; ++i) {
+        minor_to_major[i] = static_cast<int64_t>(num_dims - 1 - i);
+      }
+      host_layout.struct_size = PJRT_Buffer_MemoryLayout_STRUCT_SIZE;
+      host_layout.type        = PJRT_Buffer_MemoryLayout_Type_Tiled;
+      host_layout.tiled.struct_size =
+          PJRT_Buffer_MemoryLayout_Tiled_STRUCT_SIZE;
+      host_layout.tiled.minor_to_major      = minor_to_major.data();
+      host_layout.tiled.minor_to_major_size = minor_to_major.size();
+      host_layout.tiled.num_tiles           = 0;
+      args.host_layout                      = &host_layout;
+    }
 
     KOKKOS_IMPL_TPU_PJRT_SAFE_CALL(m_api,
                                    m_api->PJRT_Buffer_ToHostBuffer(&args));

@@ -1,0 +1,393 @@
+=== /dev/vfio/0 pre-check ===
+(free)
+=== Run 1: Full CoreUnitTest_TPU_* suite (9 suites, j1) ===
+Internal ctest changing into directory: /content/kokkos/build
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+Test project /content/kokkos/build
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 6
+    Start  6: Kokkos_CoreUnitTest_TPU_Init
+
+6: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Init
+6: Working Directory: /content/kokkos/build/core/unit_test
+6: Environment variable modifications: 
+6:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+6: Test timeout computed to be: 1500
+6: [==========] Running 2 tests from 1 test suite.
+6: [----------] Global test environment set-up.
+6: [----------] 2 tests from tpu
+6: [ RUN      ] tpu.compile_time_traits
+6: [       OK ] tpu.compile_time_traits (0 ms)
+6: [ RUN      ] tpu.initialize_query_fence_finalize
+6: Device Execution Space:
+6:   KOKKOS_ENABLE_TPU: yes
+6: 
+6: TPU Runtime Configuration:
+6:   macro  KOKKOS_ENABLE_TPU        : defined
+6:   PJRT library                    : /usr/local/lib/python3.13/dist-packages/libtpu/libtpu.so
+6:   PJRT C API version              : 0.116 (header 0.116)
+6:   PJRT platform                   : tpu
+6:   TPU device kind                 : TPU v5 lite
+6:   Addressable TPU devices         : 1 (selected=0)
+6:   PJRT platform version           : TFRT TPU v5 lite
+6: Built on Oct 7 2026 00:47:01 (1791359221) cl/994787025
+6:   Device debug string             : TPU_0(process=0,(0,0,0,0))
+6: [       OK ] tpu.initialize_query_fence_finalize (2682 ms)
+6: [----------] 2 tests from tpu (2682 ms total)
+6: 
+6: [----------] Global test environment tear-down
+6: [==========] 2 tests from 1 test suite ran. (2682 ms total)
+6: [  PASSED  ] 2 tests.
+1/9 Test  #6: Kokkos_CoreUnitTest_TPU_Init .............   Passed    2.75 sec
+test 7
+    Start  7: Kokkos_CoreUnitTest_TPU_Memory
+
+7: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Memory
+7: Working Directory: /content/kokkos/build/core/unit_test
+7: Environment variable modifications: 
+7:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+7: Test timeout computed to be: 1500
+7: [==========] Running 8 tests from 1 test suite.
+7: [----------] Global test environment set-up.
+7: [----------] 8 tests from tpu_memory
+7: [ RUN      ] tpu_memory.untracked_alloc_copy_zero_dealloc
+7: [       OK ] tpu_memory.untracked_alloc_copy_zero_dealloc (0 ms)
+7: [ RUN      ] tpu_memory.view_zero_init_and_roundtrip_edge_sizes
+7: [       OK ] tpu_memory.view_zero_init_and_roundtrip_edge_sizes (4 ms)
+7: [ RUN      ] tpu_memory.view_subview_partial_deep_copy
+7: [       OK ] tpu_memory.view_subview_partial_deep_copy (0 ms)
+7: [ RUN      ] tpu_memory.hundred_iteration_no_hbm_leak
+7: [       OK ] tpu_memory.hundred_iteration_no_hbm_leak (32 ms)
+7: [ RUN      ] tpu_memory.view_fill_scalar_types_and_ranks
+7: [       OK ] tpu_memory.view_fill_scalar_types_and_ranks (357 ms)
+7: [ RUN      ] tpu_memory.view_fill_chained_with_parallel_for_and_reduce
+7: [       OK ] tpu_memory.view_fill_chained_with_parallel_for_and_reduce (48 ms)
+7: [ RUN      ] tpu_memory.view_copy_layout_transpose_and_convert_zero_d2h
+7: [       OK ] tpu_memory.view_copy_layout_transpose_and_convert_zero_d2h (80 ms)
+7: [ RUN      ] tpu_memory.view_copy_and_fill_strided_subviews
+7: [       OK ] tpu_memory.view_copy_and_fill_strided_subviews (1 ms)
+7: [----------] 8 tests from tpu_memory (526 ms total)
+7: 
+7: [----------] Global test environment tear-down
+7: [==========] 8 tests from 1 test suite ran. (526 ms total)
+7: [  PASSED  ] 8 tests.
+2/9 Test  #7: Kokkos_CoreUnitTest_TPU_Memory ...........   Passed    3.57 sec
+test 8
+    Start  8: Kokkos_CoreUnitTest_TPU_StableHLO
+
+8: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_StableHLO
+8: Working Directory: /content/kokkos/build/core/unit_test
+8: Environment variable modifications: 
+8:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+8: Test timeout computed to be: 1500
+8: [==========] Running 5 tests from 1 test suite.
+8: [----------] Global test environment set-up.
+8: [----------] 5 tests from tpu_stablehlo
+8: [ RUN      ] tpu_stablehlo.axpy_matches_serial_edge_sizes
+8: [       OK ] tpu_stablehlo.axpy_matches_serial_edge_sizes (249 ms)
+8: [ RUN      ] tpu_stablehlo.reduce_sum_matches_serial_edge_sizes
+8: [       OK ] tpu_stablehlo.reduce_sum_matches_serial_edge_sizes (54 ms)
+8: [ RUN      ] tpu_stablehlo.chained_ops_zero_host_roundtrips
+8: [       OK ] tpu_stablehlo.chained_ops_zero_host_roundtrips (33 ms)
+8: [ RUN      ] tpu_stablehlo.in_place_update_and_h2d_coherence
+8: [       OK ] tpu_stablehlo.in_place_update_and_h2d_coherence (18 ms)
+8: [ RUN      ] tpu_stablehlo.hundred_iteration_cached_exec_no_hbm_leak
+8: [       OK ] tpu_stablehlo.hundred_iteration_cached_exec_no_hbm_leak (5 ms)
+8: [----------] 5 tests from tpu_stablehlo (361 ms total)
+8: 
+8: [----------] Global test environment tear-down
+8: [==========] 5 tests from 1 test suite ran. (361 ms total)
+8: [  PASSED  ] 5 tests.
+3/9 Test  #8: Kokkos_CoreUnitTest_TPU_StableHLO ........   Passed    3.41 sec
+test 9
+    Start  9: Kokkos_CoreUnitTest_TPU_Fence
+
+9: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Fence
+9: Working Directory: /content/kokkos/build/core/unit_test
+9: Environment variable modifications: 
+9:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+9: Test timeout computed to be: 1500
+9: [==========] Running 4 tests from 1 test suite.
+9: [----------] Global test environment set-up.
+9: [----------] 4 tests from tpu_fence
+9: [ RUN      ] tpu_fence.async_launch_and_instance_fence
+9: [       OK ] tpu_fence.async_launch_and_instance_fence (197 ms)
+9: [ RUN      ] tpu_fence.global_static_fence_drains_pending_events
+9: [       OK ] tpu_fence.global_static_fence_drains_pending_events (17 ms)
+9: [ RUN      ] tpu_fence.deep_copy_drains_pending_events_before_readback
+9: [       OK ] tpu_fence.deep_copy_drains_pending_events_before_readback (17 ms)
+9: [ RUN      ] tpu_fence.async_burst_no_event_or_buffer_leak
+9: [       OK ] tpu_fence.async_burst_no_event_or_buffer_leak (18 ms)
+9: [----------] 4 tests from tpu_fence (251 ms total)
+9: 
+9: [----------] Global test environment tear-down
+9: [==========] 4 tests from 1 test suite ran. (251 ms total)
+9: [  PASSED  ] 4 tests.
+4/9 Test  #9: Kokkos_CoreUnitTest_TPU_Fence ............   Passed    3.44 sec
+test 10
+    Start 10: Kokkos_CoreUnitTest_TPU_PartitionSpace
+
+10: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_PartitionSpace
+10: Working Directory: /content/kokkos/build/core/unit_test
+10: Environment variable modifications: 
+10:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+10: Test timeout computed to be: 1500
+10: [==========] Running 3 tests from 1 test suite.
+10: [----------] Global test environment set-up.
+10: [----------] 3 tests from tpu_partition
+10: [ RUN      ] tpu_partition.distinct_instances_share_pjrt_runtime
+10: [       OK ] tpu_partition.distinct_instances_share_pjrt_runtime (0 ms)
+10: [ RUN      ] tpu_partition.independent_per_instance_fence_and_global_fence
+10: [       OK ] tpu_partition.independent_per_instance_fence_and_global_fence (200 ms)
+10: [ RUN      ] tpu_partition.scoped_instance_destruction_preserves_runtime
+10: [       OK ] tpu_partition.scoped_instance_destruction_preserves_runtime (17 ms)
+10: [----------] 3 tests from tpu_partition (218 ms total)
+10: 
+10: [----------] Global test environment tear-down
+10: [==========] 3 tests from 1 test suite ran. (218 ms total)
+10: [  PASSED  ] 3 tests.
+5/9 Test #10: Kokkos_CoreUnitTest_TPU_PartitionSpace ...   Passed    3.41 sec
+test 11
+    Start 11: Kokkos_CoreUnitTest_TPU_ParallelFor
+
+11: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_ParallelFor
+11: Working Directory: /content/kokkos/build/core/unit_test
+11: Environment variable modifications: 
+11:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+11: Test timeout computed to be: 1500
+11: [==========] Running 5 tests from 1 test suite.
+11: [----------] Global test environment set-up.
+11: [----------] 5 tests from tpu_parallel_for
+11: [ RUN      ] tpu_parallel_for.axpy_matches_serial_edge_sizes
+11: [       OK ] tpu_parallel_for.axpy_matches_serial_edge_sizes (240 ms)
+11: [ RUN      ] tpu_parallel_for.index_iota_and_math_ops
+11: [       OK ] tpu_parallel_for.index_iota_and_math_ops (21 ms)
+11: [ RUN      ] tpu_parallel_for.stencil_1d_subrange_preserves_boundaries
+11: [       OK ] tpu_parallel_for.stencil_1d_subrange_preserves_boundaries (22 ms)
+11: [ RUN      ] tpu_parallel_for.in_place_compound_and_work_tag
+11: [       OK ] tpu_parallel_for.in_place_compound_and_work_tag (32 ms)
+11: [ RUN      ] tpu_parallel_for.hundred_iter_varying_scalar_cached_and_async
+11: [       OK ] tpu_parallel_for.hundred_iter_varying_scalar_cached_and_async (24 ms)
+11: [----------] 5 tests from tpu_parallel_for (341 ms total)
+11: 
+11: [----------] Global test environment tear-down
+11: [==========] 5 tests from 1 test suite ran. (341 ms total)
+11: [  PASSED  ] 5 tests.
+6/9 Test #11: Kokkos_CoreUnitTest_TPU_ParallelFor ......   Passed    3.84 sec
+test 12
+    Start 12: Kokkos_CoreUnitTest_TPU_ParallelReduce
+
+12: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_ParallelReduce
+12: Working Directory: /content/kokkos/build/core/unit_test
+12: Environment variable modifications: 
+12:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+12: Test timeout computed to be: 1500
+12: [==========] Running 4 tests from 1 test suite.
+12: [----------] Global test environment set-up.
+12: [----------] 4 tests from tpu_parallel_reduce
+12: [ RUN      ] tpu_parallel_reduce.dot_product_matches_serial_edge_sizes
+12: [       OK ] tpu_parallel_reduce.dot_product_matches_serial_edge_sizes (246 ms)
+12: [ RUN      ] tpu_parallel_reduce.builtin_reducers_sum_prod_max_min
+12: [       OK ] tpu_parallel_reduce.builtin_reducers_sum_prod_max_min (65 ms)
+12: [ RUN      ] tpu_parallel_reduce.device_view_result_async_and_chained_for_reduce
+12: [       OK ] tpu_parallel_reduce.device_view_result_async_and_chained_for_reduce (33 ms)
+12: [ RUN      ] tpu_parallel_reduce.subrange_and_work_tag_int32
+12: [       OK ] tpu_parallel_reduce.subrange_and_work_tag_int32 (16 ms)
+12: [----------] 4 tests from tpu_parallel_reduce (362 ms total)
+12: 
+12: [----------] Global test environment tear-down
+12: [==========] 4 tests from 1 test suite ran. (362 ms total)
+12: [  PASSED  ] 4 tests.
+7/9 Test #12: Kokkos_CoreUnitTest_TPU_ParallelReduce ...   Passed    3.66 sec
+test 13
+    Start 13: Kokkos_CoreUnitTest_TPU_ParallelScan
+
+13: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_ParallelScan
+13: Working Directory: /content/kokkos/build/core/unit_test
+13: Environment variable modifications: 
+13:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+13: Test timeout computed to be: 1500
+13: [==========] Running 4 tests from 1 test suite.
+13: [----------] Global test environment set-up.
+13: [----------] 4 tests from tpu_parallel_scan
+13: [ RUN      ] tpu_parallel_scan.inclusive_and_exclusive_scan_edge_sizes
+13: [       OK ] tpu_parallel_scan.inclusive_and_exclusive_scan_edge_sizes (404 ms)
+13: [ RUN      ] tpu_parallel_scan.in_place_exclusive_and_dual_outputs_i64_f64
+13: [       OK ] tpu_parallel_scan.in_place_exclusive_and_dual_outputs_i64_f64 (151 ms)
+13: [ RUN      ] tpu_parallel_scan.subrange_worktag_and_struct_functor
+13: [       OK ] tpu_parallel_scan.subrange_worktag_and_struct_functor (31 ms)
+13: [ RUN      ] tpu_parallel_scan.chained_async_device_view_scan_zero_d2h
+13: [       OK ] tpu_parallel_scan.chained_async_device_view_scan_zero_d2h (76 ms)
+13: [----------] 4 tests from tpu_parallel_scan (663 ms total)
+13: 
+13: [----------] Global test environment tear-down
+13: [==========] 4 tests from 1 test suite ran. (663 ms total)
+13: [  PASSED  ] 4 tests.
+8/9 Test #13: Kokkos_CoreUnitTest_TPU_ParallelScan .....   Passed    3.73 sec
+test 14
+    Start 14: Kokkos_CoreUnitTest_TPU_Core
+
+14: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Core
+14: Working Directory: /content/kokkos/build/core/unit_test
+14: Environment variable modifications: 
+14:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+14: Test timeout computed to be: 1500
+14: [==========] Running 23 tests from 2 test suites.
+14: [----------] Global test environment set-up.
+14: [----------] 5 tests from tpu_DeathTest
+14: [ RUN      ] tpu_DeathTest.deep_copy_same_view
+14: [       OK ] tpu_DeathTest.deep_copy_same_view (1 ms)
+14: [ RUN      ] tpu_DeathTest.view_construction_with_wrong_params_dyn
+14: /content/kokkos/core/unit_test/TestViewCtorDimMatch.hpp:87: Skipped
+14: only enforced when debug bound checks is enabled
+14: 
+14: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_dyn (0 ms)
+14: [ RUN      ] tpu_DeathTest.view_construction_with_wrong_params_stat
+14: /content/kokkos/core/unit_test/TestViewCtorDimMatch.hpp:114: Skipped
+14: only enforced when debug bound checks is enabled
+14: 
+14: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_stat (0 ms)
+14: [ RUN      ] tpu_DeathTest.view_construction_with_wrong_params_mix
+14: /content/kokkos/core/unit_test/TestViewCtorDimMatch.hpp:141: Skipped
+14: only enforced when debug bound checks is enabled
+14: 
+14: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_mix (0 ms)
+14: [ RUN      ] tpu_DeathTest.view_construction_with_wrong_static_extents
+14: /content/kokkos/core/unit_test/TestViewCtorDimMatch.hpp:171: Skipped
+14: only enforced when debug bound checks is enabled
+14: 
+14: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_static_extents (0 ms)
+14: [----------] 5 tests from tpu_DeathTest (1 ms total)
+14: 
+14: [----------] 18 tests from tpu
+14: [ RUN      ] tpu.execution_policy_occupancy_and_hint
+14: [       OK ] tpu.execution_policy_occupancy_and_hint (0 ms)
+14: [ RUN      ] tpu.functor_analysis
+14: [       OK ] tpu.functor_analysis (0 ms)
+14: [ RUN      ] tpu.host_shared_ptr_use_count
+14: [       OK ] tpu.host_shared_ptr_use_count (0 ms)
+14: [ RUN      ] tpu.host_shared_ptr_get
+14: [       OK ] tpu.host_shared_ptr_get (0 ms)
+14: [ RUN      ] tpu.host_shared_ptr_use_count_under_contention
+14: [       OK ] tpu.host_shared_ptr_use_count_under_contention (0 ms)
+14: [ RUN      ] tpu.view_mdspan_conversion
+14: [       OK ] tpu.view_mdspan_conversion (27 ms)
+14: [ RUN      ] tpu.view_mdspan_conversion_with_stride
+14: [       OK ] tpu.view_mdspan_conversion_with_stride (0 ms)
+14: [ RUN      ] tpu.impl_shared_alloc
+14: [       OK ] tpu.impl_shared_alloc (572 ms)
+14: [ RUN      ] tpu.timer
+14: [       OK ] tpu.timer (20 ms)
+14: [ RUN      ] tpu.view_bad_alloc
+14: [       OK ] tpu.view_bad_alloc (0 ms)
+14: [ RUN      ] tpu.vcp_empty_traits
+14: [       OK ] tpu.vcp_empty_traits (0 ms)
+14: [ RUN      ] tpu.is_view_label
+14: [       OK ] tpu.is_view_label (0 ms)
+14: [ RUN      ] tpu.vcp_label_base_traits
+14: [       OK ] tpu.vcp_label_base_traits (0 ms)
+14: [ RUN      ] tpu.vcp_label_traits
+14: [       OK ] tpu.vcp_label_traits (0 ms)
+14: [ RUN      ] tpu.view_alloc_can_perfect_forward_label
+14: [       OK ] tpu.view_alloc_can_perfect_forward_label (0 ms)
+14: [ RUN      ] tpu.vcp_label_copy_constructor
+14: [       OK ] tpu.vcp_label_copy_constructor (0 ms)
+14: [ RUN      ] tpu.vcp_pointer_add_property
+14: [       OK ] tpu.vcp_pointer_add_property (0 ms)
+14: [ RUN      ] tpu.view_hooks
+14: [       OK ] tpu.view_hooks (0 ms)
+14: [----------] 18 tests from tpu (621 ms total)
+14: 
+14: [----------] Global test environment tear-down
+14: [==========] 23 tests from 2 test suites ran. (623 ms total)
+14: [  PASSED  ] 19 tests.
+14: [  SKIPPED ] 4 tests, listed below:
+14: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_dyn
+14: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_stat
+14: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_params_mix
+14: [  SKIPPED ] tpu_DeathTest.view_construction_with_wrong_static_extents
+9/9 Test #14: Kokkos_CoreUnitTest_TPU_Core .............   Passed    4.08 sec
+
+The following tests passed:
+	Kokkos_CoreUnitTest_TPU_Init
+	Kokkos_CoreUnitTest_TPU_Memory
+	Kokkos_CoreUnitTest_TPU_StableHLO
+	Kokkos_CoreUnitTest_TPU_Fence
+	Kokkos_CoreUnitTest_TPU_PartitionSpace
+	Kokkos_CoreUnitTest_TPU_ParallelFor
+	Kokkos_CoreUnitTest_TPU_ParallelReduce
+	Kokkos_CoreUnitTest_TPU_ParallelScan
+	Kokkos_CoreUnitTest_TPU_Core
+
+100% tests passed, 0 tests failed out of 9
+
+Label Time Summary:
+Kokkos    =  31.89 sec*proc (9 tests)
+
+Total Test time (real) =  31.89 sec
+=== Run 2: Repeat CoreUnitTest_TPU_Memory (teardown check) ===
+Internal ctest changing into directory: /content/kokkos/build
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+Test project /content/kokkos/build
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 7
+    Start 7: Kokkos_CoreUnitTest_TPU_Memory
+
+7: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Memory
+7: Working Directory: /content/kokkos/build/core/unit_test
+7: Environment variable modifications: 
+7:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+7: Test timeout computed to be: 1500
+7: [==========] Running 8 tests from 1 test suite.
+7: [----------] Global test environment set-up.
+7: [----------] 8 tests from tpu_memory
+7: [ RUN      ] tpu_memory.untracked_alloc_copy_zero_dealloc
+7: [       OK ] tpu_memory.untracked_alloc_copy_zero_dealloc (0 ms)
+7: [ RUN      ] tpu_memory.view_zero_init_and_roundtrip_edge_sizes
+7: [       OK ] tpu_memory.view_zero_init_and_roundtrip_edge_sizes (3 ms)
+7: [ RUN      ] tpu_memory.view_subview_partial_deep_copy
+7: [       OK ] tpu_memory.view_subview_partial_deep_copy (0 ms)
+7: [ RUN      ] tpu_memory.hundred_iteration_no_hbm_leak
+7: [       OK ] tpu_memory.hundred_iteration_no_hbm_leak (33 ms)
+7: [ RUN      ] tpu_memory.view_fill_scalar_types_and_ranks
+7: [       OK ] tpu_memory.view_fill_scalar_types_and_ranks (341 ms)
+7: [ RUN      ] tpu_memory.view_fill_chained_with_parallel_for_and_reduce
+7: [       OK ] tpu_memory.view_fill_chained_with_parallel_for_and_reduce (50 ms)
+7: [ RUN      ] tpu_memory.view_copy_layout_transpose_and_convert_zero_d2h
+7: [       OK ] tpu_memory.view_copy_layout_transpose_and_convert_zero_d2h (83 ms)
+7: [ RUN      ] tpu_memory.view_copy_and_fill_strided_subviews
+7: [       OK ] tpu_memory.view_copy_and_fill_strided_subviews (1 ms)
+7: [----------] 8 tests from tpu_memory (515 ms total)
+7: 
+7: [----------] Global test environment tear-down
+7: [==========] 8 tests from 1 test suite ran. (515 ms total)
+7: [  PASSED  ] 8 tests.
+1/1 Test #7: Kokkos_CoreUnitTest_TPU_Memory ...   Passed    3.74 sec
+
+The following tests passed:
+	Kokkos_CoreUnitTest_TPU_Memory
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+Kokkos    =   3.74 sec*proc (1 test)
+
+Total Test time (real) =   3.74 sec
+=== /dev/vfio/0 post-check ===
+(free)
