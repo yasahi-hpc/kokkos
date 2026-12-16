@@ -84,29 +84,42 @@ void tpu_execute_stablehlo(TPU const& exec, std::string const& mlir_module,
   PJRT_LoadedExecutable* executable =
       internal->get_or_compile_executable(mlir_module);
 
-  PjrtBufferListGuard input_guard{api, {}};
-  input_guard.buffers.reserve(inputs.size());
+  // `arg_buffers` holds all argument handles passed to Execute (both borrowed
+  // resident device buffers and caller-owned temporary buffers).
+  // `temp_input_guard` owns ONLY temporary buffers (host args or uncached
+  // aliasing conversions) and frees them on scope exit.
+  std::vector<PJRT_Buffer*> arg_buffers;
+  arg_buffers.reserve(inputs.size());
+  PjrtBufferListGuard temp_input_guard{api, {}};
+  temp_input_guard.buffers.reserve(inputs.size());
 
   for (auto const& in : inputs) {
-    const size_t nbytes = tensor_byte_size(in);
-    if (nbytes > 0 && in.ptr == nullptr) {
-      Kokkos::Impl::throw_runtime_exception(
-          "Kokkos::Experimental::tpu_execute_stablehlo: null input pointer");
+    const PJRT_Buffer_Type pjrt_type = to_pjrt_dtype(in.dtype);
+    const size_t nbytes              = tensor_byte_size(in);
+
+    if (!in.is_host) {
+      bool caller_owns = false;
+      PJRT_Buffer* buf = internal->acquire_typed_input_buffer(
+          in.ptr, static_cast<int>(pjrt_type), in.dims, caller_owns,
+          arg_buffers);
+      arg_buffers.push_back(buf);
+      if (caller_owns) {
+        temp_input_guard.buffers.push_back(buf);
+      }
+      continue;
     }
 
-    std::vector<uint8_t> staging;
-    const void* host_src = in.ptr;
-    if (!in.is_host && nbytes > 0) {
-      staging.resize(nbytes);
-      internal->copy_device_to_host(staging.data(), in.ptr, nbytes);
-      host_src = staging.data();
+    if (nbytes > 0 && in.ptr == nullptr) {
+      Kokkos::Impl::throw_runtime_exception(
+          "Kokkos::Experimental::tpu_execute_stablehlo: null host input "
+          "pointer");
     }
 
     PJRT_Client_BufferFromHostBuffer_Args buf_args{};
     buf_args.struct_size = PJRT_Client_BufferFromHostBuffer_Args_STRUCT_SIZE;
     buf_args.client      = client;
-    buf_args.data        = host_src;
-    buf_args.type        = to_pjrt_dtype(in.dtype);
+    buf_args.data        = in.ptr;
+    buf_args.type        = pjrt_type;
     buf_args.dims        = in.dims.empty() ? nullptr : in.dims.data();
     buf_args.num_dims    = in.dims.size();
     buf_args.host_buffer_semantics =
@@ -115,7 +128,9 @@ void tpu_execute_stablehlo(TPU const& exec, std::string const& mlir_module,
 
     KOKKOS_IMPL_TPU_PJRT_SAFE_CALL(
         api, api->PJRT_Client_BufferFromHostBuffer(&buf_args));
-    input_guard.buffers.push_back(buf_args.buffer);
+    internal->record_external_h2d_transfer();
+    temp_input_guard.buffers.push_back(buf_args.buffer);
+    arg_buffers.push_back(buf_args.buffer);
 
     KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT(api, buf_args.done_with_host_buffer,
                                      "PJRT_Client_BufferFromHostBuffer(input)");
@@ -128,18 +143,18 @@ void tpu_execute_stablehlo(TPU const& exec, std::string const& mlir_module,
   exec_options.struct_size = PJRT_ExecuteOptions_STRUCT_SIZE;
 
   PJRT_Buffer* const* arg_list_ptr =
-      input_guard.buffers.empty() ? nullptr : input_guard.buffers.data();
+      arg_buffers.empty() ? nullptr : arg_buffers.data();
   PJRT_Buffer** out_list_ptr =
       output_guard.buffers.empty() ? nullptr : output_guard.buffers.data();
   PJRT_Event* complete_event = nullptr;
 
   PJRT_LoadedExecutable_Execute_Args exec_args{};
-  exec_args.struct_size = PJRT_LoadedExecutable_Execute_Args_STRUCT_SIZE;
-  exec_args.executable  = executable;
-  exec_args.options     = &exec_options;
+  exec_args.struct_size            = PJRT_LoadedExecutable_Execute_Args_STRUCT_SIZE;
+  exec_args.executable             = executable;
+  exec_args.options                = &exec_options;
   exec_args.argument_lists         = &arg_list_ptr;
   exec_args.num_devices            = 1;
-  exec_args.num_args               = input_guard.buffers.size();
+  exec_args.num_args               = arg_buffers.size();
   exec_args.output_lists           = &out_list_ptr;
   exec_args.device_complete_events = &complete_event;
   exec_args.execute_device         = nullptr;
@@ -151,37 +166,40 @@ void tpu_execute_stablehlo(TPU const& exec, std::string const& mlir_module,
                                    "PJRT_LoadedExecutable_Execute");
 
   for (size_t i = 0; i < outputs.size(); ++i) {
-    auto const& out     = outputs[i];
-    const size_t nbytes = tensor_byte_size(out);
+    auto const& out                  = outputs[i];
+    const PJRT_Buffer_Type pjrt_type = to_pjrt_dtype(out.dtype);
+    const size_t nbytes              = tensor_byte_size(out);
+
+    if (!out.is_host) {
+      // Transfer ownership of the TPU-resident output PJRT_Buffer* directly
+      // into the destination TPUSpace allocation (zero host round-trip).
+      PJRT_Buffer* out_buf     = output_guard.buffers[i];
+      output_guard.buffers[i]  = nullptr;
+      internal->attach_typed_output_buffer(
+          out.ptr, static_cast<int>(pjrt_type), out.dims, out_buf);
+      continue;
+    }
+
     if (nbytes == 0) {
       continue;
     }
     if (out.ptr == nullptr) {
       Kokkos::Impl::throw_runtime_exception(
-          "Kokkos::Experimental::tpu_execute_stablehlo: null output pointer");
-    }
-
-    std::vector<uint8_t> staging;
-    void* host_dst = out.ptr;
-    if (!out.is_host) {
-      staging.resize(nbytes);
-      host_dst = staging.data();
+          "Kokkos::Experimental::tpu_execute_stablehlo: null host output "
+          "pointer");
     }
 
     PJRT_Buffer_ToHostBuffer_Args to_host_args{};
     to_host_args.struct_size = PJRT_Buffer_ToHostBuffer_Args_STRUCT_SIZE;
     to_host_args.src         = output_guard.buffers[i];
-    to_host_args.dst         = host_dst;
+    to_host_args.dst         = out.ptr;
     to_host_args.dst_size    = nbytes;
 
     KOKKOS_IMPL_TPU_PJRT_SAFE_CALL(
         api, api->PJRT_Buffer_ToHostBuffer(&to_host_args));
+    internal->record_external_d2h_transfer();
     KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT(api, to_host_args.event,
                                      "PJRT_Buffer_ToHostBuffer(output)");
-
-    if (!out.is_host) {
-      internal->copy_host_to_device(out.ptr, staging.data(), nbytes);
-    }
   }
 }
 

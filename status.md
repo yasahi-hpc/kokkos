@@ -34,7 +34,7 @@
 - `Kokkos_TPU_Instance.hpp` / `Kokkos_TPU_Instance.cpp`: `Impl::TPUInternal` handling:
   - Dynamic loading of `libtpu.so` (`TPU_LIBRARY_PATH` -> `LIBTPU_PATH` -> `/usr/local/lib/python*/{dist,site}-packages/libtpu/libtpu.so` -> `libtpu.so`) with process-wide handle retention and one-time `PJRT_Plugin_Initialize`.
   - `PJRT_Client` lifecycle (`PJRT_Client_Create` / `PJRT_Client_Destroy`), platform/device metadata queries, and addressable device selection.
-  - Mutex-protected HBM allocation registry mapping synthetic 256B-aligned device addresses (`0x100000000000+`) to `U8[size]` `PJRT_Buffer*` handles on TPU HBM, supporting `SharedAllocationHeader` offset arithmetic and subviews.
+  - Mutex-protected HBM allocation registry mapping synthetic 256B-aligned device addresses (`0x100000000000+`) to `U8[size]` `PJRT_Buffer*` handles on TPU HBM plus an optional on-device resident typed `PJRT_Buffer*` slice (`TypedResidentBuffer` with lazy `raw_dirty` sync), supporting `SharedAllocationHeader` offset arithmetic, subviews, and zero-roundtrip chained/in-place StableHLO execution.
   - Per-instance `PJRT_LoadedExecutable*` compilation cache (using minimal 6-byte serialized `xla::CompileOptionsProto` `{0x1a, 0x04, 0x20, 0x01, 0x28, 0x01}` for `num_replicas=1, num_partitions=1`), with deterministic destruction of all buffers and executables before `PJRT_Client_Destroy`.
 - `Kokkos_TPU_Error.hpp`: Internal helpers for `PJRT_Error*` formatting/destruction (`KOKKOS_IMPL_TPU_PJRT_SAFE_CALL`), `PJRT_Event*` await+destroy (`KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT`), and `PJRT_Buffer_Delete` + `PJRT_Buffer_Destroy`.
 - `Kokkos_TPU_Space.hpp` / `Kokkos_TPU_Space.cpp` & `Kokkos_TPU_SharedAllocationRecord.cpp`: `Kokkos::Experimental::TPUSpace` (`HostInaccessibleSharedAllocationRecordCommon<TPUSpace>`, `MemorySpaceAccess` traits, Kokkos Tools allocation profiling hooks).
@@ -60,11 +60,12 @@
 | 2. Build & Regression | `kokkoscore` with `-DKokkos_ENABLE_TPU=ON` and `-DKokkos_ENABLE_TPU=OFF` (Serial-only) | Both built cleanly (`libkokkoscore.a`) | `.agents/logs/02_tpu_scaffold_build.log` |
 | 3. TPU Lifecycle | `Kokkos_CoreUnitTest_TPU_Init` (2 tests: compile-time traits, init/query/config/fence/finalize) — run twice consecutively | 2/2 Passed; clean `/dev/vfio/0` teardown (~2.5s/run) | `.agents/logs/03_tpu_init_test.log` |
 | 4. Memory & Views | `Kokkos_CoreUnitTest_TPU_Memory` (4 tests: raw alloc/copy/zero, `View` zero-init & round-trip for `N=0,1,137,65536`, subview partial `deep_copy`, 100-iter HBM zero-leak loop) — run twice consecutively | 4/4 Passed (~47–62ms test body, 0 leaked buffers) | `.agents/logs/04_tpu_memory_test.log` |
-| 5. StableHLO Execution | `Kokkos_CoreUnitTest_TPU_StableHLO` (3 tests: AXPY and sum reduction vs `Kokkos::Serial` for `N=1,137,65536`, 100-iter cached executable zero-leak loop) + full `CoreUnitTest_TPU_*` suite & repeat run | 3/3 suites (9/9 GTest cases) Passed; clean repeat teardown | `.agents/logs/05_tpu_stablehlo_test.log` |
+| 5. StableHLO Execution | `Kokkos_CoreUnitTest_TPU_StableHLO` (3 initial tests: AXPY and sum reduction vs `Kokkos::Serial` for `N=1,137,65536`, 100-iter cached executable loop) | 3/3 suites (9/9 GTest cases) Passed | `.agents/logs/05_tpu_stablehlo_test.log` |
+| 6. Typed HBM Residency | `Kokkos_CoreUnitTest_TPU_StableHLO` (5 tests: + `chained_ops_zero_host_roundtrips`, `in_place_update_and_h2d_coherence`, 100-iter loop transfer assertions) + full `CoreUnitTest_TPU_*` suite & repeat run | 3/3 suites (11/11 GTest cases) Passed; 0 D2H on chained/in-place/100-iter loops (~16–23ms vs ~63–75ms), 0 leaked `PJRT_Buffer*` | `.agents/logs/06_tpu_typed_residency_test.log` |
 
 ### Known Limitations / Next Steps
-- `tpu_execute_stablehlo` currently stages typed `PJRT_Buffer*` arguments via host conversions from the `U8` HBM registry; keeping typed `PJRT_Buffer*` handles resident on-device will eliminate host round-trips.
 - `TPU::fence()` / `impl_static_fence()` are currently synchronous per PJRT operation; async `PJRT_Event*` queue tracking is not yet implemented.
+- Multi-instance execution spaces (`partition_space` / independent event queues sharing one `PJRT_Client*`) are not yet implemented.
 - Arbitrary C++ functor `Kokkos::parallel_for` / `Kokkos::parallel_reduce` lowering to StableHLO is not yet implemented (`ParallelFor<RangePolicy, TPU>` is currently a compile-time scaffold).
 
 ---

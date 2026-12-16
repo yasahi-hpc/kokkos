@@ -67,20 +67,52 @@ class TPUInternal {
   void copy_device_to_device(void* dst, const void* src, size_t n);
   void zero_device_bytes(void* dst, size_t n);
   size_t live_allocation_count() const;
+  size_t live_pjrt_buffer_count() const;
+
+  // On-device typed PJRT_Buffer residency for StableHLO execution (avoids
+  // host round-trips across chained/repeated executions and D2H readbacks).
+  PJRT_Buffer* acquire_typed_input_buffer(
+      void* ptr, int pjrt_type, std::vector<int64_t> const& dims,
+      bool& out_caller_owns,
+      std::vector<PJRT_Buffer*> const& pinned_inputs);
+  void attach_typed_output_buffer(void* ptr, int pjrt_type,
+                                  std::vector<int64_t> const& dims,
+                                  PJRT_Buffer* buffer);
+
+  // Transfer instrumentation for tests and diagnostics.
+  size_t host_to_device_transfer_count() const;
+  size_t device_to_host_transfer_count() const;
+  size_t typed_resident_hit_count() const;
+  void reset_transfer_stats();
+  void record_external_h2d_transfer();
+  void record_external_d2h_transfer();
 
   PJRT_LoadedExecutable* get_or_compile_executable(
       std::string const& mlir_module);
   size_t cached_executable_count() const;
 
  private:
-  struct AllocationEntry {
-    size_t size         = 0;
+  struct TypedResidentBuffer {
+    size_t offset       = 0;
+    size_t byte_size    = 0;
+    int pjrt_type       = 0;
+    std::vector<int64_t> dims;
     PJRT_Buffer* buffer = nullptr;
   };
 
+  struct AllocationEntry {
+    size_t size         = 0;
+    PJRT_Buffer* buffer = nullptr;
+    bool raw_dirty      = false;
+    TypedResidentBuffer typed;
+  };
+
+  PJRT_Buffer* upload_typed_buffer_locked(const void* host_data, int pjrt_type,
+                                          std::vector<int64_t> const& dims);
   PJRT_Buffer* upload_u8_buffer_locked(const void* host_data, size_t size);
-  void download_u8_buffer_locked(PJRT_Buffer* buffer, void* host_dst,
-                                 size_t size);
+  void download_buffer_locked(PJRT_Buffer* buffer, void* host_dst, size_t size);
+  void invalidate_typed_locked(AllocationEntry& entry) noexcept;
+  void sync_typed_to_raw_locked(AllocationEntry& entry);
   std::map<uintptr_t, AllocationEntry>::iterator find_allocation_locked(
       uintptr_t addr, size_t n, const char* op_name);
 
@@ -101,6 +133,9 @@ class TPUInternal {
   mutable std::mutex m_alloc_mutex;
   uintptr_t m_next_device_addr = 0x100000000000ULL;
   std::map<uintptr_t, AllocationEntry> m_allocations;
+  size_t m_h2d_transfer_count      = 0;
+  size_t m_d2h_transfer_count      = 0;
+  size_t m_typed_resident_hit_cnt  = 0;
 
   mutable std::mutex m_exec_mutex;
   std::unordered_map<std::string, PJRT_LoadedExecutable*> m_executable_cache;

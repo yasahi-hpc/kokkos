@@ -14,6 +14,7 @@
 
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -30,6 +31,46 @@ constexpr uintptr_t kDeviceAddrAlignment = 256;
 
 uintptr_t align_up(uintptr_t value, uintptr_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
+}
+
+bool ranges_overlap(size_t off1, size_t len1, size_t off2, size_t len2) {
+  return len1 > 0 && len2 > 0 && off1 < off2 + len2 && off2 < off1 + len1;
+}
+
+size_t pjrt_type_byte_size(int pjrt_type) {
+  switch (static_cast<PJRT_Buffer_Type>(pjrt_type)) {
+    case PJRT_Buffer_Type_U8:
+    case PJRT_Buffer_Type_S8:
+    case PJRT_Buffer_Type_PRED: return 1;
+    case PJRT_Buffer_Type_U16:
+    case PJRT_Buffer_Type_S16:
+    case PJRT_Buffer_Type_F16:
+    case PJRT_Buffer_Type_BF16: return 2;
+    case PJRT_Buffer_Type_U32:
+    case PJRT_Buffer_Type_S32:
+    case PJRT_Buffer_Type_F32: return 4;
+    case PJRT_Buffer_Type_U64:
+    case PJRT_Buffer_Type_S64:
+    case PJRT_Buffer_Type_F64:
+    case PJRT_Buffer_Type_C64: return 8;
+    case PJRT_Buffer_Type_C128: return 16;
+    default:
+      Kokkos::Impl::throw_runtime_exception(
+          "Kokkos::Experimental::TPU: unsupported PJRT_Buffer_Type");
+      return 0;
+  }
+}
+
+size_t compute_tensor_bytes(int pjrt_type, std::vector<int64_t> const& dims) {
+  size_t elems = 1;
+  for (int64_t d : dims) {
+    if (d < 0) {
+      Kokkos::Impl::throw_runtime_exception(
+          "Kokkos::Experimental::TPU: negative tensor dimension");
+    }
+    elems *= static_cast<size_t>(d);
+  }
+  return elems * pjrt_type_byte_size(pjrt_type);
 }
 
 struct PjrtPluginState {
@@ -264,6 +305,7 @@ TPUInternal::~TPUInternal() {
     std::lock_guard<std::mutex> lock(m_alloc_mutex);
     for (auto& [addr, entry] : m_allocations) {
       (void)addr;
+      invalidate_typed_locked(entry);
       pjrt_delete_and_destroy_buffer(m_api, entry.buffer);
       entry.buffer = nullptr;
     }
@@ -336,22 +378,22 @@ uint32_t TPUInternal::instance_id() const noexcept {
       Kokkos::Experimental::TPU>(reinterpret_cast<uintptr_t>(this));
 }
 
-PJRT_Buffer* TPUInternal::upload_u8_buffer_locked(const void* host_data,
-                                                  size_t size) {
-  int64_t dims[1] = {static_cast<int64_t>(size)};
+PJRT_Buffer* TPUInternal::upload_typed_buffer_locked(
+    const void* host_data, int pjrt_type, std::vector<int64_t> const& dims) {
   PJRT_Client_BufferFromHostBuffer_Args args{};
   args.struct_size = PJRT_Client_BufferFromHostBuffer_Args_STRUCT_SIZE;
   args.client      = m_client;
   args.data        = host_data;
-  args.type        = PJRT_Buffer_Type_U8;
-  args.dims        = dims;
-  args.num_dims    = 1;
+  args.type        = static_cast<PJRT_Buffer_Type>(pjrt_type);
+  args.dims        = dims.empty() ? nullptr : dims.data();
+  args.num_dims    = dims.size();
   args.host_buffer_semantics =
       PJRT_HostBufferSemantics_kImmutableUntilTransferCompletes;
   args.device = m_device;
 
   KOKKOS_IMPL_TPU_PJRT_SAFE_CALL(
       m_api, m_api->PJRT_Client_BufferFromHostBuffer(&args));
+  ++m_h2d_transfer_count;
 
   try {
     KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT(m_api, args.done_with_host_buffer,
@@ -364,8 +406,15 @@ PJRT_Buffer* TPUInternal::upload_u8_buffer_locked(const void* host_data,
   return args.buffer;
 }
 
-void TPUInternal::download_u8_buffer_locked(PJRT_Buffer* buffer, void* host_dst,
-                                            size_t size) {
+PJRT_Buffer* TPUInternal::upload_u8_buffer_locked(const void* host_data,
+                                                  size_t size) {
+  return upload_typed_buffer_locked(
+      host_data, static_cast<int>(PJRT_Buffer_Type_U8),
+      {static_cast<int64_t>(size)});
+}
+
+void TPUInternal::download_buffer_locked(PJRT_Buffer* buffer, void* host_dst,
+                                         size_t size) {
   if (size == 0) {
     return;
   }
@@ -376,8 +425,47 @@ void TPUInternal::download_u8_buffer_locked(PJRT_Buffer* buffer, void* host_dst,
   args.dst_size    = size;
 
   KOKKOS_IMPL_TPU_PJRT_SAFE_CALL(m_api, m_api->PJRT_Buffer_ToHostBuffer(&args));
+  ++m_d2h_transfer_count;
   KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT(m_api, args.event,
                                    "PJRT_Buffer_ToHostBuffer");
+}
+
+void TPUInternal::invalidate_typed_locked(AllocationEntry& entry) noexcept {
+  if (entry.typed.buffer != nullptr) {
+    pjrt_delete_and_destroy_buffer(m_api, entry.typed.buffer);
+    entry.typed.buffer = nullptr;
+  }
+  entry.typed.offset    = 0;
+  entry.typed.byte_size = 0;
+  entry.typed.pjrt_type = 0;
+  entry.typed.dims.clear();
+  entry.raw_dirty = false;
+}
+
+void TPUInternal::sync_typed_to_raw_locked(AllocationEntry& entry) {
+  if (!entry.raw_dirty || entry.typed.buffer == nullptr) {
+    entry.raw_dirty = false;
+    return;
+  }
+
+  const size_t typed_off  = entry.typed.offset;
+  const size_t typed_size = entry.typed.byte_size;
+  std::vector<uint8_t> typed_bytes(typed_size);
+  download_buffer_locked(entry.typed.buffer, typed_bytes.data(), typed_size);
+
+  PJRT_Buffer* new_raw = nullptr;
+  if (typed_off == 0 && typed_size == entry.size) {
+    new_raw = upload_u8_buffer_locked(typed_bytes.data(), entry.size);
+  } else {
+    std::vector<uint8_t> raw_staging(entry.size);
+    download_buffer_locked(entry.buffer, raw_staging.data(), entry.size);
+    std::memcpy(raw_staging.data() + typed_off, typed_bytes.data(), typed_size);
+    new_raw = upload_u8_buffer_locked(raw_staging.data(), entry.size);
+  }
+
+  pjrt_delete_and_destroy_buffer(m_api, entry.buffer);
+  entry.buffer    = new_raw;
+  entry.raw_dirty = false;
 }
 
 std::map<uintptr_t, TPUInternal::AllocationEntry>::iterator
@@ -437,6 +525,7 @@ void TPUInternal::deallocate_device_bytes(void* ptr, size_t /*size*/) {
         "Kokkos::Experimental::TPUSpace::deallocate: unknown device pointer");
   }
 
+  invalidate_typed_locked(it->second);
   pjrt_delete_and_destroy_buffer(m_api, it->second.buffer);
   m_allocations.erase(it);
 }
@@ -452,22 +541,44 @@ void TPUInternal::copy_host_to_device(void* dst, const void* src, size_t n) {
 
   std::lock_guard<std::mutex> lock(m_alloc_mutex);
   const uintptr_t addr = reinterpret_cast<uintptr_t>(dst);
-  auto it = find_allocation_locked(addr, n, "copy_host_to_device");
+  auto it     = find_allocation_locked(addr, n, "copy_host_to_device");
+  auto& entry = it->second;
   const size_t offset = static_cast<size_t>(addr - it->first);
-  const size_t total  = it->second.size;
+  const size_t total  = entry.size;
+
+  // Fast path: full overwrite of an active resident typed buffer.
+  if (entry.typed.buffer != nullptr && offset == entry.typed.offset &&
+      n == entry.typed.byte_size) {
+    PJRT_Buffer* new_typed = upload_typed_buffer_locked(
+        src, entry.typed.pjrt_type, entry.typed.dims);
+    pjrt_delete_and_destroy_buffer(m_api, entry.typed.buffer);
+    entry.typed.buffer = new_typed;
+    entry.raw_dirty    = true;
+    return;
+  }
+
+  // If writing overlaps the resident typed slice, flush any un-overwritten
+  // dirty bytes into the raw U8 buffer and drop the stale typed buffer.
+  if (entry.typed.buffer != nullptr &&
+      ranges_overlap(offset, n, entry.typed.offset, entry.typed.byte_size)) {
+    if (entry.raw_dirty && !(offset == 0 && n == total)) {
+      sync_typed_to_raw_locked(entry);
+    }
+    invalidate_typed_locked(entry);
+  }
 
   PJRT_Buffer* new_buf = nullptr;
   if (offset == 0 && n == total) {
     new_buf = upload_u8_buffer_locked(src, total);
   } else {
     std::vector<uint8_t> staging(total);
-    download_u8_buffer_locked(it->second.buffer, staging.data(), total);
+    download_buffer_locked(entry.buffer, staging.data(), total);
     std::memcpy(staging.data() + offset, src, n);
     new_buf = upload_u8_buffer_locked(staging.data(), total);
   }
 
-  pjrt_delete_and_destroy_buffer(m_api, it->second.buffer);
-  it->second.buffer = new_buf;
+  pjrt_delete_and_destroy_buffer(m_api, entry.buffer);
+  entry.buffer = new_buf;
 }
 
 void TPUInternal::copy_device_to_host(void* dst, const void* src, size_t n) {
@@ -481,15 +592,28 @@ void TPUInternal::copy_device_to_host(void* dst, const void* src, size_t n) {
 
   std::lock_guard<std::mutex> lock(m_alloc_mutex);
   const uintptr_t addr = reinterpret_cast<uintptr_t>(src);
-  auto it = find_allocation_locked(addr, n, "copy_device_to_host");
+  auto it     = find_allocation_locked(addr, n, "copy_device_to_host");
+  auto& entry = it->second;
   const size_t offset = static_cast<size_t>(addr - it->first);
-  const size_t total  = it->second.size;
+  const size_t total  = entry.size;
+
+  // Fast path: direct D2H readback from the resident typed PJRT_Buffer*.
+  if (entry.typed.buffer != nullptr && offset == entry.typed.offset &&
+      n == entry.typed.byte_size) {
+    download_buffer_locked(entry.typed.buffer, dst, n);
+    return;
+  }
+
+  if (entry.raw_dirty && entry.typed.buffer != nullptr &&
+      ranges_overlap(offset, n, entry.typed.offset, entry.typed.byte_size)) {
+    sync_typed_to_raw_locked(entry);
+  }
 
   if (offset == 0 && n == total) {
-    download_u8_buffer_locked(it->second.buffer, dst, total);
+    download_buffer_locked(entry.buffer, dst, total);
   } else {
     std::vector<uint8_t> staging(total);
-    download_u8_buffer_locked(it->second.buffer, staging.data(), total);
+    download_buffer_locked(entry.buffer, staging.data(), total);
     std::memcpy(dst, staging.data() + offset, n);
   }
 }
@@ -510,35 +634,63 @@ void TPUInternal::copy_device_to_device(void* dst, const void* src, size_t n) {
   auto src_it = find_allocation_locked(src_addr, n, "copy_device_to_device(src)");
   auto dst_it = find_allocation_locked(dst_addr, n, "copy_device_to_device(dst)");
 
+  auto& src_entry         = src_it->second;
+  auto& dst_entry         = dst_it->second;
   const size_t src_offset = static_cast<size_t>(src_addr - src_it->first);
-  const size_t src_total  = src_it->second.size;
   const size_t dst_offset = static_cast<size_t>(dst_addr - dst_it->first);
-  const size_t dst_total  = dst_it->second.size;
+  const size_t dst_total  = dst_entry.size;
 
-  std::vector<uint8_t> src_staging(src_total);
-  download_u8_buffer_locked(src_it->second.buffer, src_staging.data(),
-                            src_total);
+  std::vector<uint8_t> copied_bytes(n);
+  if (src_entry.typed.buffer != nullptr &&
+      src_offset == src_entry.typed.offset && n == src_entry.typed.byte_size) {
+    download_buffer_locked(src_entry.typed.buffer, copied_bytes.data(), n);
+  } else {
+    if (src_entry.raw_dirty && src_entry.typed.buffer != nullptr &&
+        ranges_overlap(src_offset, n, src_entry.typed.offset,
+                       src_entry.typed.byte_size)) {
+      sync_typed_to_raw_locked(src_entry);
+    }
+    if (src_offset == 0 && n == src_entry.size) {
+      download_buffer_locked(src_entry.buffer, copied_bytes.data(), n);
+    } else {
+      std::vector<uint8_t> src_staging(src_entry.size);
+      download_buffer_locked(src_entry.buffer, src_staging.data(),
+                             src_entry.size);
+      std::memcpy(copied_bytes.data(), src_staging.data() + src_offset, n);
+    }
+  }
+
+  if (dst_entry.typed.buffer != nullptr &&
+      dst_offset == dst_entry.typed.offset && n == dst_entry.typed.byte_size) {
+    PJRT_Buffer* new_typed = upload_typed_buffer_locked(
+        copied_bytes.data(), dst_entry.typed.pjrt_type, dst_entry.typed.dims);
+    pjrt_delete_and_destroy_buffer(m_api, dst_entry.typed.buffer);
+    dst_entry.typed.buffer = new_typed;
+    dst_entry.raw_dirty    = true;
+    return;
+  }
+
+  if (dst_entry.typed.buffer != nullptr &&
+      ranges_overlap(dst_offset, n, dst_entry.typed.offset,
+                     dst_entry.typed.byte_size)) {
+    if (dst_entry.raw_dirty && !(dst_offset == 0 && n == dst_total)) {
+      sync_typed_to_raw_locked(dst_entry);
+    }
+    invalidate_typed_locked(dst_entry);
+  }
 
   PJRT_Buffer* new_buf = nullptr;
   if (dst_offset == 0 && n == dst_total) {
-    new_buf = upload_u8_buffer_locked(src_staging.data() + src_offset, dst_total);
+    new_buf = upload_u8_buffer_locked(copied_bytes.data(), dst_total);
   } else {
     std::vector<uint8_t> dst_staging(dst_total);
-    if (dst_it == src_it) {
-      dst_staging = src_staging;
-      std::memmove(dst_staging.data() + dst_offset,
-                   src_staging.data() + src_offset, n);
-    } else {
-      download_u8_buffer_locked(dst_it->second.buffer, dst_staging.data(),
-                                dst_total);
-      std::memcpy(dst_staging.data() + dst_offset,
-                  src_staging.data() + src_offset, n);
-    }
+    download_buffer_locked(dst_entry.buffer, dst_staging.data(), dst_total);
+    std::memcpy(dst_staging.data() + dst_offset, copied_bytes.data(), n);
     new_buf = upload_u8_buffer_locked(dst_staging.data(), dst_total);
   }
 
-  pjrt_delete_and_destroy_buffer(m_api, dst_it->second.buffer);
-  dst_it->second.buffer = new_buf;
+  pjrt_delete_and_destroy_buffer(m_api, dst_entry.buffer);
+  dst_entry.buffer = new_buf;
 }
 
 void TPUInternal::zero_device_bytes(void* dst, size_t n) {
@@ -552,9 +704,29 @@ void TPUInternal::zero_device_bytes(void* dst, size_t n) {
 
   std::lock_guard<std::mutex> lock(m_alloc_mutex);
   const uintptr_t addr = reinterpret_cast<uintptr_t>(dst);
-  auto it              = find_allocation_locked(addr, n, "zero_device_bytes");
-  const size_t offset  = static_cast<size_t>(addr - it->first);
-  const size_t total   = it->second.size;
+  auto it     = find_allocation_locked(addr, n, "zero_device_bytes");
+  auto& entry = it->second;
+  const size_t offset = static_cast<size_t>(addr - it->first);
+  const size_t total  = entry.size;
+
+  if (entry.typed.buffer != nullptr && offset == entry.typed.offset &&
+      n == entry.typed.byte_size) {
+    std::vector<uint8_t> zeros(n, 0);
+    PJRT_Buffer* new_typed = upload_typed_buffer_locked(
+        zeros.data(), entry.typed.pjrt_type, entry.typed.dims);
+    pjrt_delete_and_destroy_buffer(m_api, entry.typed.buffer);
+    entry.typed.buffer = new_typed;
+    entry.raw_dirty    = true;
+    return;
+  }
+
+  if (entry.typed.buffer != nullptr &&
+      ranges_overlap(offset, n, entry.typed.offset, entry.typed.byte_size)) {
+    if (entry.raw_dirty && !(offset == 0 && n == total)) {
+      sync_typed_to_raw_locked(entry);
+    }
+    invalidate_typed_locked(entry);
+  }
 
   PJRT_Buffer* new_buf = nullptr;
   if (offset == 0 && n == total) {
@@ -562,18 +734,168 @@ void TPUInternal::zero_device_bytes(void* dst, size_t n) {
     new_buf = upload_u8_buffer_locked(zeros.data(), total);
   } else {
     std::vector<uint8_t> staging(total);
-    download_u8_buffer_locked(it->second.buffer, staging.data(), total);
+    download_buffer_locked(entry.buffer, staging.data(), total);
     std::memset(staging.data() + offset, 0, n);
     new_buf = upload_u8_buffer_locked(staging.data(), total);
   }
 
-  pjrt_delete_and_destroy_buffer(m_api, it->second.buffer);
-  it->second.buffer = new_buf;
+  pjrt_delete_and_destroy_buffer(m_api, entry.buffer);
+  entry.buffer = new_buf;
 }
 
 size_t TPUInternal::live_allocation_count() const {
   std::lock_guard<std::mutex> lock(m_alloc_mutex);
   return m_allocations.size();
+}
+
+size_t TPUInternal::live_pjrt_buffer_count() const {
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  size_t count = 0;
+  for (auto const& [addr, entry] : m_allocations) {
+    (void)addr;
+    if (entry.buffer != nullptr) ++count;
+    if (entry.typed.buffer != nullptr) ++count;
+  }
+  return count;
+}
+
+PJRT_Buffer* TPUInternal::acquire_typed_input_buffer(
+    void* ptr, int pjrt_type, std::vector<int64_t> const& dims,
+    bool& out_caller_owns, std::vector<PJRT_Buffer*> const& pinned_inputs) {
+  const size_t nbytes = compute_tensor_bytes(pjrt_type, dims);
+  if (nbytes > 0 && ptr == nullptr) {
+    Kokkos::Impl::throw_runtime_exception(
+        "Kokkos::Experimental::TPU: null device input pointer");
+  }
+
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+
+  if (nbytes == 0) {
+    out_caller_owns = true;
+    return upload_typed_buffer_locked(nullptr, pjrt_type, dims);
+  }
+
+  const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+  auto it = find_allocation_locked(addr, nbytes, "acquire_typed_input_buffer");
+  auto& entry         = it->second;
+  const size_t offset = static_cast<size_t>(addr - it->first);
+
+  // Resident hit: buffer is already on TPU HBM with exact offset, type, shape.
+  if (entry.typed.buffer != nullptr && entry.typed.offset == offset &&
+      entry.typed.byte_size == nbytes && entry.typed.pjrt_type == pjrt_type &&
+      entry.typed.dims == dims) {
+    ++m_typed_resident_hit_cnt;
+    out_caller_owns = false;
+    return entry.typed.buffer;
+  }
+
+  if (entry.raw_dirty && entry.typed.buffer != nullptr &&
+      ranges_overlap(offset, nbytes, entry.typed.offset,
+                     entry.typed.byte_size)) {
+    sync_typed_to_raw_locked(entry);
+  }
+
+  std::vector<uint8_t> staging(nbytes);
+  if (offset == 0 && nbytes == entry.size) {
+    download_buffer_locked(entry.buffer, staging.data(), nbytes);
+  } else {
+    std::vector<uint8_t> raw(entry.size);
+    download_buffer_locked(entry.buffer, raw.data(), entry.size);
+    std::memcpy(staging.data(), raw.data() + offset, nbytes);
+  }
+
+  PJRT_Buffer* typed_buf =
+      upload_typed_buffer_locked(staging.data(), pjrt_type, dims);
+
+  const bool existing_is_pinned =
+      entry.typed.buffer != nullptr &&
+      std::find(pinned_inputs.begin(), pinned_inputs.end(),
+                entry.typed.buffer) != pinned_inputs.end();
+  if (existing_is_pinned) {
+    out_caller_owns = true;
+    return typed_buf;
+  }
+
+  if (entry.typed.buffer != nullptr) {
+    pjrt_delete_and_destroy_buffer(m_api, entry.typed.buffer);
+  }
+  entry.typed.offset    = offset;
+  entry.typed.byte_size = nbytes;
+  entry.typed.pjrt_type = pjrt_type;
+  entry.typed.dims      = dims;
+  entry.typed.buffer    = typed_buf;
+  out_caller_owns       = false;
+  return typed_buf;
+}
+
+void TPUInternal::attach_typed_output_buffer(void* ptr, int pjrt_type,
+                                             std::vector<int64_t> const& dims,
+                                             PJRT_Buffer* buffer) {
+  const size_t nbytes = compute_tensor_bytes(pjrt_type, dims);
+  if (nbytes == 0 || buffer == nullptr) {
+    pjrt_delete_and_destroy_buffer(m_api, buffer);
+    return;
+  }
+  if (ptr == nullptr) {
+    pjrt_delete_and_destroy_buffer(m_api, buffer);
+    Kokkos::Impl::throw_runtime_exception(
+        "Kokkos::Experimental::TPU: null device output pointer");
+  }
+
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+  auto it = find_allocation_locked(addr, nbytes, "attach_typed_output_buffer");
+  auto& entry         = it->second;
+  const size_t offset = static_cast<size_t>(addr - it->first);
+
+  const bool exact_overwrite = entry.typed.buffer != nullptr &&
+                               entry.typed.offset == offset &&
+                               entry.typed.byte_size == nbytes;
+  if (entry.raw_dirty && entry.typed.buffer != nullptr && !exact_overwrite) {
+    sync_typed_to_raw_locked(entry);
+  }
+
+  if (entry.typed.buffer != nullptr && entry.typed.buffer != buffer) {
+    pjrt_delete_and_destroy_buffer(m_api, entry.typed.buffer);
+  }
+  entry.typed.offset    = offset;
+  entry.typed.byte_size = nbytes;
+  entry.typed.pjrt_type = pjrt_type;
+  entry.typed.dims      = dims;
+  entry.typed.buffer    = buffer;
+  entry.raw_dirty       = true;
+}
+
+size_t TPUInternal::host_to_device_transfer_count() const {
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  return m_h2d_transfer_count;
+}
+
+size_t TPUInternal::device_to_host_transfer_count() const {
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  return m_d2h_transfer_count;
+}
+
+size_t TPUInternal::typed_resident_hit_count() const {
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  return m_typed_resident_hit_cnt;
+}
+
+void TPUInternal::reset_transfer_stats() {
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  m_h2d_transfer_count     = 0;
+  m_d2h_transfer_count     = 0;
+  m_typed_resident_hit_cnt = 0;
+}
+
+void TPUInternal::record_external_h2d_transfer() {
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  ++m_h2d_transfer_count;
+}
+
+void TPUInternal::record_external_d2h_transfer() {
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  ++m_d2h_transfer_count;
 }
 
 PJRT_LoadedExecutable* TPUInternal::get_or_compile_executable(
