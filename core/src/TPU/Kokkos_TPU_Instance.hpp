@@ -12,12 +12,14 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct PJRT_Api;
 struct PJRT_Buffer;
 struct PJRT_Client;
 struct PJRT_Device;
+struct PJRT_LoadedExecutable;
 
 namespace Kokkos {
 class InitializationSettings;
@@ -66,6 +68,10 @@ class TPUInternal {
   void zero_device_bytes(void* dst, size_t n);
   size_t live_allocation_count() const;
 
+  PJRT_LoadedExecutable* get_or_compile_executable(
+      std::string const& mlir_module);
+  size_t cached_executable_count() const;
+
  private:
   struct AllocationEntry {
     size_t size         = 0;
@@ -95,6 +101,9 @@ class TPUInternal {
   mutable std::mutex m_alloc_mutex;
   uintptr_t m_next_device_addr = 0x100000000000ULL;
   std::map<uintptr_t, AllocationEntry> m_allocations;
+
+  mutable std::mutex m_exec_mutex;
+  std::unordered_map<std::string, PJRT_LoadedExecutable*> m_executable_cache;
 };
 
 }  // namespace Kokkos::Experimental::Impl

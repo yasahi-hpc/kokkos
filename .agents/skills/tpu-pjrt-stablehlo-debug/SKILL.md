@@ -64,7 +64,7 @@ PY
 When passing StableHLO text to `PJRT_Client_Compile`, set:
 - `program.format = "mlir"` and `program.format_size = 4`
 - `program.code = mlir_str.data()` and `program.code_size = mlir_str.size()`
-- `compile_options` to a serialized `xla::CompileOptionsProto` (empty/minimal protobuf bytes `{}` work for single-device default compilation, or populate `executable_build_options` as needed).
+- `compile_options` to a serialized `xla::CompileOptionsProto` setting `executable_build_options { num_replicas: 1, num_partitions: 1 }` (wire bytes `{0x1a, 0x04, 0x20, 0x01, 0x28, 0x01}`). Empty `{}` fails on `libtpu.so 0.0.50` with `INVALID_ARGUMENT: Not enough cores available for device assignment. Requested total cores: 0 (replica_count=0, computation_count=0)`.
 
 ### 2. Run C++ PJRT Binaries with Exclusive TPU Access and Diagnostics
 Ensure no Python process holds `/dev/vfio/0`, then run the compiled test binary with logging/dump controls as needed:

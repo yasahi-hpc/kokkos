@@ -258,7 +258,8 @@ TPUInternal::TPUInternal(InitializationSettings const& settings) {
 TPUInternal::~TPUInternal() {
   fence("Kokkos::Experimental::Impl::TPUInternal: fence on destruction");
 
-  // Destroy all remaining PJRT_Buffers before PJRT_Client_Destroy.
+  // Destroy all remaining PJRT_Buffers and PJRT_LoadedExecutables before
+  // PJRT_Client_Destroy.
   {
     std::lock_guard<std::mutex> lock(m_alloc_mutex);
     for (auto& [addr, entry] : m_allocations) {
@@ -267,6 +268,24 @@ TPUInternal::~TPUInternal() {
       entry.buffer = nullptr;
     }
     m_allocations.clear();
+  }
+  {
+    std::lock_guard<std::mutex> lock(m_exec_mutex);
+    if (m_api != nullptr && m_api->PJRT_LoadedExecutable_Destroy != nullptr) {
+      for (auto& [key, exec] : m_executable_cache) {
+        (void)key;
+        if (exec != nullptr) {
+          PJRT_LoadedExecutable_Destroy_Args del_args{};
+          del_args.struct_size = PJRT_LoadedExecutable_Destroy_Args_STRUCT_SIZE;
+          del_args.executable  = exec;
+          PJRT_Error* err      = m_api->PJRT_LoadedExecutable_Destroy(&del_args);
+          if (err != nullptr) {
+            (void)pjrt_error_message_and_destroy(m_api, err);
+          }
+        }
+      }
+    }
+    m_executable_cache.clear();
   }
 
   if (m_client != nullptr && m_api != nullptr &&
@@ -555,6 +574,57 @@ void TPUInternal::zero_device_bytes(void* dst, size_t n) {
 size_t TPUInternal::live_allocation_count() const {
   std::lock_guard<std::mutex> lock(m_alloc_mutex);
   return m_allocations.size();
+}
+
+PJRT_LoadedExecutable* TPUInternal::get_or_compile_executable(
+    std::string const& mlir_module) {
+  std::lock_guard<std::mutex> lock(m_exec_mutex);
+  if (auto it = m_executable_cache.find(mlir_module);
+      it != m_executable_cache.end()) {
+    return it->second;
+  }
+
+  constexpr const char kFormat[] = "mlir";
+  PJRT_Program program{};
+  program.struct_size = PJRT_Program_STRUCT_SIZE;
+  program.code        = const_cast<char*>(mlir_module.data());
+  program.code_size   = mlir_module.size();
+  program.format      = kFormat;
+  program.format_size = sizeof(kFormat) - 1;
+
+  // Minimal serialized xla::CompileOptionsProto (xla/pjrt/proto/compile_options.proto):
+  //   CompileOptionsProto.executable_build_options (field 3, wire type 2 = 0x1a, len 4):
+  //     ExecutableBuildOptionsProto.num_replicas   (field 4, varint = 0x20, value 1 = 0x01)
+  //     ExecutableBuildOptionsProto.num_partitions (field 5, varint = 0x28, value 1 = 0x01)
+  // Empty compile_options leaves num_replicas=0, num_partitions=0 on libtpu.so,
+  // which fails with "Requested total cores: 0".
+  static constexpr unsigned char kSingleDeviceCompileOptions[] = {
+      0x1a, 0x04, 0x20, 0x01, 0x28, 0x01};
+
+  PJRT_Client_Compile_Args compile_args{};
+  compile_args.struct_size = PJRT_Client_Compile_Args_STRUCT_SIZE;
+  compile_args.client      = m_client;
+  compile_args.program     = &program;
+  compile_args.compile_options =
+      reinterpret_cast<const char*>(kSingleDeviceCompileOptions);
+  compile_args.compile_options_size = sizeof(kSingleDeviceCompileOptions);
+
+  KOKKOS_IMPL_TPU_PJRT_SAFE_CALL(m_api,
+                                 m_api->PJRT_Client_Compile(&compile_args));
+
+  if (compile_args.executable == nullptr) {
+    Kokkos::Impl::throw_runtime_exception(
+        "Kokkos::Experimental::TPU: PJRT_Client_Compile returned null "
+        "executable");
+  }
+
+  m_executable_cache.emplace(mlir_module, compile_args.executable);
+  return compile_args.executable;
+}
+
+size_t TPUInternal::cached_executable_count() const {
+  std::lock_guard<std::mutex> lock(m_exec_mutex);
+  return m_executable_cache.size();
 }
 
 }  // namespace Kokkos::Experimental::Impl
