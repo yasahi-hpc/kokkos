@@ -42,7 +42,8 @@
 - `Kokkos_TPU_DeepCopy.hpp` / `Kokkos_TPU_DeepCopy.cpp`: All 6 `Kokkos::Impl::DeepCopy` specializations (`H2D`, `D2H`, `D2D` for `TPU` and generic `ExecutionSpace`).
 - `Kokkos_TPU_ZeroMemset.hpp`: `Kokkos::Impl::ZeroMemset<Experimental::TPU>` (enables default zero-initialized `Kokkos::View<T*, TPUSpace>`).
 - `Kokkos_TPU_Trace.hpp`: Pure-C++20 StableHLO tracing engine (`TPUTraceBuilder`, `TPUViewRef`/`tpu_view`, `TPUTraceIndex`, `TPUExpr`, `TPUTraceAccum`, `tpu_cast`, `tpu_abs`/`sqrt`/`exp`/`log`/`max`/`min`) emitting cached StableHLO MLIR with scalar inputs as `%argK` and on-device `slice`+`concatenate` boundary preservation for sub-ranges.
-- `Kokkos_TPU_ParallelFor_Range.hpp`: `Kokkos::Impl::ParallelFor<Functor, RangePolicy<...>, TPU>` lowering traceable Kokkos functors (including `WorkTag` and sub-ranges) to StableHLO via `tpu_execute_stablehlo`.
+- `Kokkos_TPU_ParallelFor_Range.hpp`: `Kokkos::Impl::ParallelFor<Functor, RangePolicy<...>, TPU>` lowering traceable Kokkos functors (including `WorkTag` and sub-ranges) to StableHLO via `tpu_execute_stablehlo`, plus native `Kokkos::Impl::ViewFill` dispatch (`Kokkos::deep_copy(view, scalar)`) via cached StableHLO `broadcast_in_dim` (`float`/`double`/`int32_t`/`int64_t`) and host-staged `DeepCopy` fallback for other POD types.
+- `Kokkos_TPU_MDRangePolicy.hpp`: `Kokkos::default_outer_direction<TPU>`, `Kokkos::default_inner_direction<TPU>`, and `Kokkos::Impl::ParallelFor<Functor, MDRangePolicy<...>, TPU>` supporting `ViewFill` for rank 2..8 contiguous Views.
 - `Kokkos_TPU_ParallelReduce_Range.hpp`: `Kokkos::Impl::ParallelReduce<CombinedFunctorReducerType, RangePolicy<...>, TPU>` supporting `Sum`/`Prod`/`Max`/`Min`, `WorkTag`, sub-ranges, empty-range identity initialization, host scalars, and async rank-0 `TPUSpace` View outputs.
 - `Kokkos_TPU_StableHLO.hpp` / `Kokkos_TPU_StableHLO.cpp`: `TPUDtype`, `TPUTensorArg`, and `Kokkos::Experimental::tpu_execute_stablehlo(...)` compiling/caching and executing StableHLO MLIR modules asynchronously when all outputs are on-device (borrowing resident typed inputs, attaching output `PJRT_Buffer*` directly, and deferring temporary/retired buffer cleanup to the enqueued `PJRT_Event*`), and draining automatically when host outputs are requested.
 
@@ -55,6 +56,7 @@
   - `Kokkos_CoreUnitTest_TPU_PartitionSpace` (`core/unit_test/tpu/TestTPU_PartitionSpace.cpp`)
   - `Kokkos_CoreUnitTest_TPU_ParallelFor` (`core/unit_test/tpu/TestTPU_ParallelFor.cpp`)
   - `Kokkos_CoreUnitTest_TPU_ParallelReduce` (`core/unit_test/tpu/TestTPU_ParallelReduce.cpp`)
+  - `Kokkos_CoreUnitTest_TPU_Core` (whitelisted upstream Kokkos core tests: `DeepCopy_SameArgument`, `HostSharedPtr`, `ReducerCTADs`, `Timer`, `ViewBadAlloc`, `ViewCtorDimMatch`, `ViewCtorProp`)
 - Updated all 5 skills under `.agents/skills/` and memory log `.agents/memory/ARCHITECTURE_LOG.md` (mirrored to Google Drive).
 
 ---
@@ -73,13 +75,16 @@
 | 8. Multi-Instance `partition_space` | `Kokkos_CoreUnitTest_TPU_PartitionSpace` (3 tests: distinct instances sharing `TPURuntime`, independent per-instance `fence()` vs global `Kokkos::fence()`, scoped instance teardown) + full 5-suite run & repeat teardown | 5/5 suites (18/18 GTest cases) Passed; independent queues verified, 0 leaked events/buffers | `.agents/logs/08_tpu_partition_space_test.log` |
 | 9. `ParallelFor` Tracing | `Kokkos_CoreUnitTest_TPU_ParallelFor` (5 tests: AXPY `N=0,1,137,65536`, `iota`/math, 1D stencil boundary preservation, `+=` + `WorkTag`, 100-iter varying scalar cached async loop) — run twice consecutively | 5/5 Passed (23–24ms for 100 async iters, 1 compile, 0 D2H, 0 leaks) | `.agents/logs/09_tpu_parallel_for_test.log` |
 | 10. `ParallelReduce` + Reducers | `Kokkos_CoreUnitTest_TPU_ParallelReduce` (4 tests: dot product `N=0,1,137,65536`, `Sum`/`Prod`/`Max`/`Min` + empty identity, chained `parallel_for -> async device-View parallel_reduce`, sub-range `WorkTag` `int32_t`) + full 7-suite run & repeat teardown | 7/7 suites (27/27 GTest cases) Passed; 0 D2H on chained device reduction, 0 leaks | `.agents/logs/10_tpu_parallel_reduce_test.log` |
+| 11. Upstream Core Tests (5a) | `Kokkos_CoreUnitTest_TPU_Core` (7 upstream suites: `DeepCopy_SameArgument`, `HostSharedPtr`, `ReducerCTADs`, `Timer`, `ViewBadAlloc`, `ViewCtorDimMatch`, `ViewCtorProp`) + `TPURuntime::allocate_device_bytes` `BadAlloc` fix + `Kokkos_TPU_MDRangePolicy.hpp` | 8/8 suites (40 active GTests Passed, 4 debug-only skips); repeat teardown Passed | `.agents/logs/11_tpu_upstream_core_test.log` |
+| 12. Native `ViewFill` (5b) | `Kokkos_CoreUnitTest_TPU_Memory` (+2 tests: `view_fill_scalar_types_and_ranks` for 0D–3D, `float`/`double`/`int32_t`/`int64_t` StableHLO + `uint16_t` POD fallback + contiguous subview; `view_fill_chained_with_parallel_for_and_reduce`) + full 8-suite run & repeat teardown | 8/8 suites (42 active GTests Passed, 4 debug-only skips); 0 D2H on async fill->for->reduce chain, cached executable hit across scalars, 0 leaks | `.agents/logs/12_tpu_view_fill_test.log` |
 
 ### Planned Next Steps (Roadmap)
 1. **Completed (`10938fd8a`):** On-device typed `PJRT_Buffer*` residency eliminating host round-trips across chained, repeated, and in-place StableHLO executions.
 2. **Completed (`90a5898e0`):** Async `PJRT_Event*` tracking and deferred buffer reclamation drained by `TPU::fence()`, `TPU::impl_static_fence()`, host-sync transfers, and teardown (`CoreUnitTest_TPU_Fence`).
 3. **Completed (`bbee25806`):** Multi-instance execution spaces (`TPURuntime` vs per-instance `TPUInternal`, `Kokkos::Experimental::partition_space`, independent `fence()` queues, `CoreUnitTest_TPU_PartitionSpace`).
-4. **Completed (`f0096a5e2` + Step 4b):** Pure-C++20 StableHLO tracing engine (`Kokkos_TPU_Trace.hpp`), `ParallelFor<RangePolicy, TPU>`, and `ParallelReduce<RangePolicy, TPU>` (`Sum`/`Prod`/`Max`/`Min`, `WorkTag`, sub-ranges, async device-View reductions).
-5. **Incremental Upstream Core Unit Tests:** Enable `Concepts`, `SharedAlloc`, `ExecSpacePartitioning`, `ViewAPI_*`, `DeepCopy*`, `RangePolicy*`, and `Reducers_*` in `core/unit_test/CMakeLists.txt`.
+4. **Completed (`f0096a5e2`, `9c5742c7f`):** Pure-C++20 StableHLO tracing engine (`Kokkos_TPU_Trace.hpp`), `ParallelFor<RangePolicy, TPU>`, and `ParallelReduce<RangePolicy, TPU>` (`Sum`/`Prod`/`Max`/`Min`, `WorkTag`, sub-ranges, async device-View reductions).
+5. **Completed (`1b397c4dd` + Step 5b):** Enabled whitelisted upstream `CoreUnitTest_TPU_Core` (`DeepCopy_SameArgument`, `HostSharedPtr`, `ReducerCTADs`, `Timer`, `ViewBadAlloc`, `ViewCtorDimMatch`, `ViewCtorProp`), added `Kokkos_TPU_MDRangePolicy.hpp`, fixed `TPUSpace` `BadAlloc` error handling, and implemented native TPU `ViewFill` for `Kokkos::deep_copy(view, scalar)`.
+6. **Future Extensions:** `TeamPolicyInternal<TPU>` stub/contract (unlocking `TestConcepts` / `TestCommonPolicyConstructors`), ND `MDRangePolicy` tracing and `ViewCopy` (strided/layout-transposed `deep_copy`), `ParallelScan<RangePolicy, TPU>`, and multi-device / SPMD support.
 
 ### Key Commits on `tpu-dev`
 - `1c173a2e8`: Vendor OpenXLA `pjrt_c_api.h` (ABI `0.116`) and verify C++20 `dlopen`
@@ -92,6 +97,8 @@
 - `90a5898e0`: Add async `PJRT_Event*` tracking, real `TPU::fence()`, and `CoreUnitTest_TPU_Fence`
 - `bbee25806`: Support multi-instance TPU execution spaces and `partition_space`
 - `f0096a5e2`: Implement StableHLO tracing engine and `ParallelFor<RangePolicy, TPU>`
+- `9c5742c7f`: Implement `ParallelReduce<RangePolicy, TPU>` and reducers
+- `1b397c4dd`: Enable whitelisted upstream `CoreUnitTest_TPU_Core` and fix `TPUSpace` `BadAlloc`
 
 ---
 
@@ -151,6 +158,7 @@ cmake --build /content/kokkos/build --target \
   Kokkos_CoreUnitTest_TPU_PartitionSpace \
   Kokkos_CoreUnitTest_TPU_ParallelFor \
   Kokkos_CoreUnitTest_TPU_ParallelReduce \
+  Kokkos_CoreUnitTest_TPU_Core \
   -j"$(nproc)"
 ```
 

@@ -6,13 +6,69 @@
 
 #include <Kokkos_Parallel.hpp>
 #include <TPU/Kokkos_TPU.hpp>
+#include <TPU/Kokkos_TPU_DeepCopy.hpp>
 #include <TPU/Kokkos_TPU_StableHLO.hpp>
 #include <TPU/Kokkos_TPU_Trace.hpp>
 #include <impl/Kokkos_Error.hpp>
 
+#include <cstdint>
 #include <type_traits>
+#include <vector>
 
 namespace Kokkos::Impl {
+
+template <class ViewType, class Layout, class ExecSpace, int Rank,
+          typename iType>
+struct ViewFill;
+
+template <class T>
+struct IsTPUViewFill : std::false_type {};
+
+template <class ViewType, class Layout, class ExecSpace, int Rank,
+          typename iType>
+struct IsTPUViewFill<ViewFill<ViewType, Layout, ExecSpace, Rank, iType>>
+    : std::true_type {};
+
+template <class ViewType, class ValueType>
+void tpu_execute_contiguous_view_fill(Kokkos::Experimental::TPU const& space,
+                                      ViewType const& view,
+                                      ValueType const& val) {
+  const size_t total_elems = view.size();
+  if (total_elems == 0) {
+    return;
+  }
+  if (!view.span_is_contiguous()) {
+    Kokkos::Impl::throw_runtime_exception(
+        "Kokkos::Experimental::TPU: ViewFill currently requires a contiguous "
+        "View");
+  }
+
+  using ScalarT = std::remove_cv_t<ValueType>;
+  if constexpr (std::is_same_v<ScalarT, float> ||
+                std::is_same_v<ScalarT, double> ||
+                std::is_same_v<ScalarT, int32_t> ||
+                std::is_same_v<ScalarT, int64_t>) {
+    using DtypeTraits = Kokkos::Experimental::Impl::TPUDtypeTraits<ScalarT>;
+    const int64_t n   = static_cast<int64_t>(total_elems);
+    ScalarT scalar    = val;
+
+    Kokkos::Experimental::Impl::TPUTraceBuilder builder(0, n);
+    const std::string fill_ssa = builder.add_scalar_broadcast(scalar);
+    builder.record_view_output(
+        const_cast<void*>(static_cast<const void*>(view.data())),
+        DtypeTraits::dtype, DtypeTraits::mlir_type, n, fill_ssa);
+
+    const std::string mlir = builder.build_mlir("kokkos_tpu_view_fill");
+    Kokkos::Experimental::tpu_execute_stablehlo(
+        space, mlir, builder.inputs(), builder.outputs());
+  } else {
+    std::vector<ScalarT> host_buf(total_elems, val);
+    Kokkos::Impl::DeepCopy<Kokkos::Experimental::TPUSpace, Kokkos::HostSpace,
+                           Kokkos::Experimental::TPU>(
+        space, const_cast<void*>(static_cast<const void*>(view.data())),
+        host_buf.data(), total_elems * sizeof(ScalarT));
+  }
+}
 
 template <class Functor, class... Traits>
 class ParallelFor<Functor, Kokkos::RangePolicy<Traits...>,
@@ -45,7 +101,10 @@ class ParallelFor<Functor, Kokkos::RangePolicy<Traits...>,
       return;
     }
 
-    if constexpr (is_traceable<WorkTag>()) {
+    if constexpr (IsTPUViewFill<Functor>::value) {
+      tpu_execute_contiguous_view_fill(m_policy.space(), m_functor.a,
+                                       m_functor.val);
+    } else if constexpr (is_traceable<WorkTag>()) {
       Kokkos::Experimental::Impl::TPUTraceBuilder builder(begin, end);
       Kokkos::Experimental::Impl::TPUTraceIndex idx{&builder, 0};
 

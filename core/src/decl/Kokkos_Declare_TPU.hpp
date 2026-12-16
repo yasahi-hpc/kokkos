@@ -11,8 +11,8 @@
 #include <TPU/Kokkos_TPU_ZeroMemset.hpp>
 #include <TPU/Kokkos_TPU_StableHLO.hpp>
 #include <TPU/Kokkos_TPU_Trace.hpp>
-#include <TPU/Kokkos_TPU_MDRangePolicy.hpp>
 #include <TPU/Kokkos_TPU_ParallelFor_Range.hpp>
+#include <TPU/Kokkos_TPU_MDRangePolicy.hpp>
 #include <TPU/Kokkos_TPU_ParallelReduce_Range.hpp>
 #endif
 

@@ -7,6 +7,7 @@
 #include <KokkosExp_MDRangePolicy.hpp>
 #include <Kokkos_Parallel.hpp>
 #include <TPU/Kokkos_TPU.hpp>
+#include <TPU/Kokkos_TPU_ParallelFor_Range.hpp>
 #include <impl/Kokkos_Error.hpp>
 
 namespace Kokkos {
@@ -41,9 +42,14 @@ class ParallelFor<Functor, Kokkos::MDRangePolicy<Traits...>,
     if (m_policy.m_num_tiles == 0) {
       return;
     }
-    Kokkos::Impl::throw_runtime_exception(
-        "Kokkos::Experimental::TPU: ParallelFor<MDRangePolicy> for arbitrary "
-        "C++ functors is not implemented yet");
+    if constexpr (IsTPUViewFill<Functor>::value) {
+      tpu_execute_contiguous_view_fill(m_policy.space(), m_functor.a,
+                                       m_functor.val);
+    } else {
+      Kokkos::Impl::throw_runtime_exception(
+          "Kokkos::Experimental::TPU: ParallelFor<MDRangePolicy> for arbitrary "
+          "C++ functors is not implemented yet");
+    }
   }
 };
 

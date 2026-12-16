@@ -156,4 +156,195 @@ TEST(tpu_memory, hundred_iteration_no_hbm_leak) {
   EXPECT_EQ(internal->live_allocation_count(), baseline_allocs);
 }
 
+TEST(tpu_memory, view_fill_scalar_types_and_ranks) {
+  Kokkos::Experimental::TPU tpu;
+  auto* internal = tpu.impl_internal_space_instance();
+  ASSERT_NE(internal, nullptr);
+  const size_t baseline_allocs = internal->live_allocation_count();
+
+  {
+    // 0D View fill: non-zero, zero (ZeroMemset), and non-zero again.
+    Kokkos::View<float, Kokkos::Experimental::TPUSpace> d_0d("d_0d");
+    float h_0d = 0.0f;
+    Kokkos::deep_copy(d_0d, 42.5f);
+    Kokkos::deep_copy(h_0d, d_0d);
+    EXPECT_FLOAT_EQ(h_0d, 42.5f);
+
+    Kokkos::deep_copy(d_0d, 0.0f);
+    Kokkos::deep_copy(h_0d, d_0d);
+    EXPECT_FLOAT_EQ(h_0d, 0.0f);
+
+    Kokkos::deep_copy(d_0d, -13.25f);
+    Kokkos::deep_copy(h_0d, d_0d);
+    EXPECT_FLOAT_EQ(h_0d, -13.25f);
+
+    // 1D edge sizes (float -> StableHLO broadcast_in_dim).
+    for (size_t n : {size_t{0}, size_t{1}, size_t{137}, size_t{65536}}) {
+      Kokkos::View<float*, Kokkos::Experimental::TPUSpace> d_f(
+          Kokkos::view_alloc(Kokkos::WithoutInitializing, "d_f"), n);
+      Kokkos::deep_copy(d_f, 3.75f);
+      auto h_f = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_f);
+      for (size_t i = 0; i < n; ++i) {
+        ASSERT_FLOAT_EQ(h_f(i), 3.75f) << "n=" << n << " i=" << i;
+      }
+      Kokkos::deep_copy(d_f, 0.0f);
+      Kokkos::deep_copy(h_f, d_f);
+      for (size_t i = 0; i < n; ++i) {
+        ASSERT_FLOAT_EQ(h_f(i), 0.0f) << "n=" << n << " i=" << i;
+      }
+    }
+
+    // 1D double, int32_t, int64_t (StableHLO path) and uint16_t (POD fallback).
+    constexpr size_t M = 128;
+    {
+      Kokkos::View<double*, Kokkos::Experimental::TPUSpace> d_d("d_d", M);
+      Kokkos::deep_copy(d_d, -1234.56789);
+      auto h_d = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_d);
+      for (size_t i = 0; i < M; ++i) {
+        ASSERT_DOUBLE_EQ(h_d(i), -1234.56789) << "i=" << i;
+      }
+    }
+    {
+      Kokkos::View<int32_t*, Kokkos::Experimental::TPUSpace> d_i32("d_i32", M);
+      Kokkos::deep_copy(d_i32, int32_t{-987654});
+      auto h_i32 =
+          Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_i32);
+      for (size_t i = 0; i < M; ++i) {
+        ASSERT_EQ(h_i32(i), -987654) << "i=" << i;
+      }
+    }
+    {
+      Kokkos::View<int64_t*, Kokkos::Experimental::TPUSpace> d_i64("d_i64", M);
+      const int64_t big_val = int64_t{1234567890123LL};
+      Kokkos::deep_copy(d_i64, big_val);
+      auto h_i64 =
+          Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_i64);
+      for (size_t i = 0; i < M; ++i) {
+        ASSERT_EQ(h_i64(i), big_val) << "i=" << i;
+      }
+    }
+    {
+      Kokkos::View<uint16_t*, Kokkos::Experimental::TPUSpace> d_u16("d_u16", M);
+      Kokkos::deep_copy(d_u16, uint16_t{0xBEEF});
+      auto h_u16 =
+          Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_u16);
+      for (size_t i = 0; i < M; ++i) {
+        ASSERT_EQ(h_u16(i), uint16_t{0xBEEF}) << "i=" << i;
+      }
+    }
+
+    // 2D and 3D contiguous Views.
+    {
+      Kokkos::View<float**, Kokkos::Experimental::TPUSpace> d_2d("d_2d", 17,
+                                                                 23);
+      Kokkos::deep_copy(d_2d, 6.25f);
+      auto h_2d =
+          Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_2d);
+      for (size_t i = 0; i < 17; ++i) {
+        for (size_t j = 0; j < 23; ++j) {
+          ASSERT_FLOAT_EQ(h_2d(i, j), 6.25f) << "(" << i << "," << j << ")";
+        }
+      }
+    }
+    {
+      Kokkos::View<int32_t***, Kokkos::Experimental::TPUSpace> d_3d("d_3d", 5,
+                                                                    7, 11);
+      Kokkos::deep_copy(d_3d, int32_t{77});
+      auto h_3d =
+          Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_3d);
+      for (size_t i = 0; i < 5; ++i) {
+        for (size_t j = 0; j < 7; ++j) {
+          for (size_t k = 0; k < 11; ++k) {
+            ASSERT_EQ(h_3d(i, j, k), 77)
+                << "(" << i << "," << j << "," << k << ")";
+          }
+        }
+      }
+    }
+
+    // Contiguous subview fill preserves surrounding elements.
+    {
+      constexpr size_t N = 160;
+      Kokkos::View<float*, Kokkos::Experimental::TPUSpace> d_full("d_full", N);
+      Kokkos::deep_copy(d_full, 1.5f);
+      auto d_sub =
+          Kokkos::subview(d_full, Kokkos::make_pair(size_t{20}, size_t{84}));
+      Kokkos::deep_copy(d_sub, -9.25f);
+
+      auto h_full =
+          Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d_full);
+      for (size_t i = 0; i < N; ++i) {
+        const float expected = (i >= 20 && i < 84) ? -9.25f : 1.5f;
+        ASSERT_FLOAT_EQ(h_full(i), expected) << "at index " << i;
+      }
+    }
+  }
+
+  EXPECT_EQ(internal->live_allocation_count(), baseline_allocs);
+}
+
+TEST(tpu_memory, view_fill_chained_with_parallel_for_and_reduce) {
+  Kokkos::Experimental::TPU tpu;
+  auto* internal = tpu.impl_internal_space_instance();
+  ASSERT_NE(internal, nullptr);
+  const size_t baseline_allocs = internal->live_allocation_count();
+
+  {
+    constexpr int64_t N = 1024;
+    Kokkos::View<float*, Kokkos::Experimental::TPUSpace> d_x(
+        Kokkos::view_alloc(Kokkos::WithoutInitializing, "d_x"), N);
+    Kokkos::View<float*, Kokkos::Experimental::TPUSpace> d_y(
+        Kokkos::view_alloc(Kokkos::WithoutInitializing, "d_y"), N);
+    Kokkos::View<float, Kokkos::Experimental::TPUSpace> d_sum(
+        Kokkos::view_alloc(Kokkos::WithoutInitializing, "d_sum"));
+
+    auto tx = Kokkos::Experimental::tpu_view(d_x);
+    auto ty = Kokkos::Experimental::tpu_view(d_y);
+
+    internal->reset_transfer_stats();
+
+    // Async scalar fill -> parallel_for -> parallel_reduce into device scalar.
+    Kokkos::deep_copy(tpu, d_x, 3.5f);
+    Kokkos::parallel_for(
+        "tpu_scale_shift", Kokkos::RangePolicy<Kokkos::Experimental::TPU>(tpu, 0, N),
+        [=](auto i) { ty(i) = 2.0f * tx(i) + 1.0f; });
+    Kokkos::parallel_reduce(
+        "tpu_sum_y", Kokkos::RangePolicy<Kokkos::Experimental::TPU>(tpu, 0, N),
+        [=](auto i, auto& acc) { acc += ty(i); }, d_sum);
+
+    // Zero D2H transfers occurred during the chained device pipeline, and
+    // both d_x (produced by ViewFill) and d_y (produced by parallel_for)
+    // remained resident on-device as typed PJRT_Buffer*s.
+    EXPECT_EQ(internal->device_to_host_transfer_count(), 0u);
+    EXPECT_GE(internal->typed_resident_hit_count(), 2u);
+
+    const size_t execs_after_first = internal->cached_executable_count();
+
+    float h_sum = 0.0f;
+    Kokkos::deep_copy(tpu, h_sum, d_sum);
+    tpu.fence();
+    EXPECT_NEAR(h_sum, static_cast<float>(N) * 8.0f, 1e-2f);
+
+    // Re-running with a different scalar value hits the cached executable.
+    Kokkos::deep_copy(tpu, d_x, -2.25f);
+    Kokkos::parallel_for(
+        "tpu_scale_shift_2",
+        Kokkos::RangePolicy<Kokkos::Experimental::TPU>(tpu, 0, N),
+        [=](auto i) { ty(i) = 2.0f * tx(i) + 1.0f; });
+    Kokkos::parallel_reduce(
+        "tpu_sum_y_2",
+        Kokkos::RangePolicy<Kokkos::Experimental::TPU>(tpu, 0, N),
+        [=](auto i, auto& acc) { acc += ty(i); }, d_sum);
+
+    EXPECT_EQ(internal->cached_executable_count(), execs_after_first);
+
+    Kokkos::deep_copy(tpu, h_sum, d_sum);
+    tpu.fence();
+    EXPECT_NEAR(h_sum, static_cast<float>(N) * (-3.5f), 1e-2f);
+    EXPECT_EQ(internal->pending_event_count(), 0u);
+  }
+
+  EXPECT_EQ(internal->live_allocation_count(), baseline_allocs);
+}
+
 }  // namespace
