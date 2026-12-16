@@ -1,0 +1,137 @@
+=== Task 4: CoreUnitTest_TPU_Memory (PJRT HBM DeepCopy / ZeroMemset / View) ===
+Date: 2026-12-16T13:35:33Z
+--- Check /dev/vfio/0 ---
+TPU free
+
+--- Run 1: ctest TPU_Init + TPU_Memory (-j1) ---
+Internal ctest changing into directory: /content/kokkos/build
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+Test project /content/kokkos/build
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 6
+    Start 6: Kokkos_CoreUnitTest_TPU_Init
+
+6: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Init
+6: Working Directory: /content/kokkos/build/core/unit_test
+6: Environment variable modifications: 
+6:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+6: Test timeout computed to be: 1500
+6: [==========] Running 2 tests from 1 test suite.
+6: [----------] Global test environment set-up.
+6: [----------] 2 tests from tpu
+6: [ RUN      ] tpu.compile_time_traits
+6: [       OK ] tpu.compile_time_traits (0 ms)
+6: [ RUN      ] tpu.initialize_query_fence_finalize
+6: Device Execution Space:
+6:   KOKKOS_ENABLE_TPU: yes
+6: 
+6: TPU Runtime Configuration:
+6:   macro  KOKKOS_ENABLE_TPU        : defined
+6:   PJRT library                    : /usr/local/lib/python3.13/dist-packages/libtpu/libtpu.so
+6:   PJRT C API version              : 0.116 (header 0.116)
+6:   PJRT platform                   : tpu
+6:   TPU device kind                 : TPU v5 lite
+6:   Addressable TPU devices         : 1 (selected=0)
+6:   PJRT platform version           : TFRT TPU v5 lite
+6: Built on Oct 7 2026 00:47:01 (1791359221) cl/994787025
+6:   Device debug string             : TPU_0(process=0,(0,0,0,0))
+6: [       OK ] tpu.initialize_query_fence_finalize (2407 ms)
+6: [----------] 2 tests from tpu (2407 ms total)
+6: 
+6: [----------] Global test environment tear-down
+6: [==========] 2 tests from 1 test suite ran. (2407 ms total)
+6: [  PASSED  ] 2 tests.
+1/2 Test #6: Kokkos_CoreUnitTest_TPU_Init .....   Passed    2.47 sec
+test 7
+    Start 7: Kokkos_CoreUnitTest_TPU_Memory
+
+7: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Memory
+7: Working Directory: /content/kokkos/build/core/unit_test
+7: Environment variable modifications: 
+7:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+7: Test timeout computed to be: 1500
+7: [==========] Running 4 tests from 1 test suite.
+7: [----------] Global test environment set-up.
+7: [----------] 4 tests from tpu_memory
+7: [ RUN      ] tpu_memory.untracked_alloc_copy_zero_dealloc
+7: [       OK ] tpu_memory.untracked_alloc_copy_zero_dealloc (0 ms)
+7: [ RUN      ] tpu_memory.view_zero_init_and_roundtrip_edge_sizes
+7: [       OK ] tpu_memory.view_zero_init_and_roundtrip_edge_sizes (4 ms)
+7: [ RUN      ] tpu_memory.view_subview_partial_deep_copy
+7: [       OK ] tpu_memory.view_subview_partial_deep_copy (0 ms)
+7: [ RUN      ] tpu_memory.hundred_iteration_no_hbm_leak
+7: [       OK ] tpu_memory.hundred_iteration_no_hbm_leak (41 ms)
+7: [----------] 4 tests from tpu_memory (47 ms total)
+7: 
+7: [----------] Global test environment tear-down
+7: [==========] 4 tests from 1 test suite ran. (47 ms total)
+7: [  PASSED  ] 4 tests.
+2/2 Test #7: Kokkos_CoreUnitTest_TPU_Memory ...   Passed    2.47 sec
+
+The following tests passed:
+	Kokkos_CoreUnitTest_TPU_Init
+	Kokkos_CoreUnitTest_TPU_Memory
+
+100% tests passed, 0 tests failed out of 2
+
+Label Time Summary:
+Kokkos    =   4.93 sec*proc (2 tests)
+
+Total Test time (real) =   4.94 sec
+
+--- Run 2: repeat CoreUnitTest_TPU_Memory to confirm clean teardown ---
+Internal ctest changing into directory: /content/kokkos/build
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+Test project /content/kokkos/build
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 7
+    Start 7: Kokkos_CoreUnitTest_TPU_Memory
+
+7: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Memory
+7: Working Directory: /content/kokkos/build/core/unit_test
+7: Environment variable modifications: 
+7:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+7: Test timeout computed to be: 1500
+7: [==========] Running 4 tests from 1 test suite.
+7: [----------] Global test environment set-up.
+7: [----------] 4 tests from tpu_memory
+7: [ RUN      ] tpu_memory.untracked_alloc_copy_zero_dealloc
+7: [       OK ] tpu_memory.untracked_alloc_copy_zero_dealloc (0 ms)
+7: [ RUN      ] tpu_memory.view_zero_init_and_roundtrip_edge_sizes
+7: [       OK ] tpu_memory.view_zero_init_and_roundtrip_edge_sizes (4 ms)
+7: [ RUN      ] tpu_memory.view_subview_partial_deep_copy
+7: [       OK ] tpu_memory.view_subview_partial_deep_copy (0 ms)
+7: [ RUN      ] tpu_memory.hundred_iteration_no_hbm_leak
+7: [       OK ] tpu_memory.hundred_iteration_no_hbm_leak (47 ms)
+7: [----------] 4 tests from tpu_memory (53 ms total)
+7: 
+7: [----------] Global test environment tear-down
+7: [==========] 4 tests from 1 test suite ran. (53 ms total)
+7: [  PASSED  ] 4 tests.
+1/1 Test #7: Kokkos_CoreUnitTest_TPU_Memory ...   Passed    2.52 sec
+
+The following tests passed:
+	Kokkos_CoreUnitTest_TPU_Memory
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+Kokkos    =   2.52 sec*proc (1 test)
+
+Total Test time (real) =   2.52 sec

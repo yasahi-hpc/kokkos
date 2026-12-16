@@ -832,6 +832,7 @@ endif()
 
 if(Kokkos_ENABLE_TPU)
   kokkos_add_executable_and_test(CoreUnitTest_TPU_Init SOURCES UnitTestMain.cpp tpu/TestTPU_Init.cpp)
+  kokkos_add_executable_and_test(CoreUnitTest_TPU_Memory SOURCES UnitTestMainInit.cpp tpu/TestTPU_Memory.cpp)
 endif()
 
 set(DEFAULT_DEVICE_SOURCES

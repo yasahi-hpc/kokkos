@@ -15,6 +15,7 @@
 #include <dlfcn.h>
 
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <mutex>
 #include <ostream>
@@ -25,9 +26,15 @@ namespace Kokkos::Experimental::Impl {
 
 namespace {
 
+constexpr uintptr_t kDeviceAddrAlignment = 256;
+
+uintptr_t align_up(uintptr_t value, uintptr_t alignment) {
+  return (value + alignment - 1) & ~(alignment - 1);
+}
+
 struct PjrtPluginState {
-  void* dl_handle       = nullptr;
-  const PJRT_Api* api   = nullptr;
+  void* dl_handle     = nullptr;
+  const PJRT_Api* api = nullptr;
   std::string lib_path;
 };
 
@@ -39,7 +46,7 @@ std::string find_libtpu_path() {
     return std::string(p);
   }
 
-  namespace fs = std::filesystem;
+  namespace fs                             = std::filesystem;
   const std::vector<fs::path> search_roots = {"/usr/local/lib", "/usr/lib"};
   for (const auto& root : search_roots) {
     std::error_code ec;
@@ -184,7 +191,8 @@ TPUInternal::TPUInternal(InitializationSettings const& settings) {
           "devices");
     }
 
-    int requested_device = settings.has_device_id() ? settings.get_device_id() : 0;
+    int requested_device =
+        settings.has_device_id() ? settings.get_device_id() : 0;
     if (requested_device < 0 ||
         static_cast<size_t>(requested_device) >= m_addressable_devices.size()) {
       Kokkos::Impl::throw_runtime_exception(
@@ -249,6 +257,18 @@ TPUInternal::TPUInternal(InitializationSettings const& settings) {
 
 TPUInternal::~TPUInternal() {
   fence("Kokkos::Experimental::Impl::TPUInternal: fence on destruction");
+
+  // Destroy all remaining PJRT_Buffers before PJRT_Client_Destroy.
+  {
+    std::lock_guard<std::mutex> lock(m_alloc_mutex);
+    for (auto& [addr, entry] : m_allocations) {
+      (void)addr;
+      pjrt_delete_and_destroy_buffer(m_api, entry.buffer);
+      entry.buffer = nullptr;
+    }
+    m_allocations.clear();
+  }
+
   if (m_client != nullptr && m_api != nullptr &&
       m_api->PJRT_Client_Destroy != nullptr) {
     PJRT_Client_Destroy_Args destroy_args{};
@@ -287,14 +307,254 @@ void TPUInternal::fence(std::string const& name) const {
       name,
       Kokkos::Tools::Experimental::Impl::DirectFenceIDHandle{instance_id()},
       [&]() {
-        // Pending PJRT async event tracking will drain here once async
-        // dispatch is added.
+        // Transfers and executions currently await their PJRT_Event before
+        // returning; future async event queues will drain here.
       });
 }
 
 uint32_t TPUInternal::instance_id() const noexcept {
   return Kokkos::Tools::Experimental::Impl::idForInstance<
       Kokkos::Experimental::TPU>(reinterpret_cast<uintptr_t>(this));
+}
+
+PJRT_Buffer* TPUInternal::upload_u8_buffer_locked(const void* host_data,
+                                                  size_t size) {
+  int64_t dims[1] = {static_cast<int64_t>(size)};
+  PJRT_Client_BufferFromHostBuffer_Args args{};
+  args.struct_size = PJRT_Client_BufferFromHostBuffer_Args_STRUCT_SIZE;
+  args.client      = m_client;
+  args.data        = host_data;
+  args.type        = PJRT_Buffer_Type_U8;
+  args.dims        = dims;
+  args.num_dims    = 1;
+  args.host_buffer_semantics =
+      PJRT_HostBufferSemantics_kImmutableUntilTransferCompletes;
+  args.device = m_device;
+
+  KOKKOS_IMPL_TPU_PJRT_SAFE_CALL(
+      m_api, m_api->PJRT_Client_BufferFromHostBuffer(&args));
+
+  try {
+    KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT(m_api, args.done_with_host_buffer,
+                                     "PJRT_Client_BufferFromHostBuffer");
+  } catch (...) {
+    pjrt_delete_and_destroy_buffer(m_api, args.buffer);
+    throw;
+  }
+
+  return args.buffer;
+}
+
+void TPUInternal::download_u8_buffer_locked(PJRT_Buffer* buffer, void* host_dst,
+                                            size_t size) {
+  if (size == 0) {
+    return;
+  }
+  PJRT_Buffer_ToHostBuffer_Args args{};
+  args.struct_size = PJRT_Buffer_ToHostBuffer_Args_STRUCT_SIZE;
+  args.src         = buffer;
+  args.dst         = host_dst;
+  args.dst_size    = size;
+
+  KOKKOS_IMPL_TPU_PJRT_SAFE_CALL(m_api, m_api->PJRT_Buffer_ToHostBuffer(&args));
+  KOKKOS_IMPL_TPU_PJRT_AWAIT_EVENT(m_api, args.event,
+                                   "PJRT_Buffer_ToHostBuffer");
+}
+
+std::map<uintptr_t, TPUInternal::AllocationEntry>::iterator
+TPUInternal::find_allocation_locked(uintptr_t addr, size_t n,
+                                    const char* op_name) {
+  auto it = m_allocations.upper_bound(addr);
+  if (it == m_allocations.begin()) {
+    Kokkos::Impl::throw_runtime_exception(
+        std::string("Kokkos::Experimental::TPUSpace: invalid device pointer "
+                    "in ") +
+        op_name);
+  }
+  --it;
+  const uintptr_t base = it->first;
+  const size_t size    = it->second.size;
+  const size_t offset  = static_cast<size_t>(addr - base);
+  if (offset > size || n > size - offset) {
+    Kokkos::Impl::throw_runtime_exception(
+        std::string("Kokkos::Experimental::TPUSpace: out-of-bounds access in ") +
+        op_name + " (offset=" + std::to_string(offset) +
+        ", n=" + std::to_string(n) + ", alloc_size=" + std::to_string(size) +
+        ")");
+  }
+  return it;
+}
+
+void* TPUInternal::allocate_device_bytes(size_t size) {
+  if (size == 0) {
+    return nullptr;
+  }
+
+  std::vector<uint8_t> zeros(size, 0);
+
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  PJRT_Buffer* buf = upload_u8_buffer_locked(zeros.data(), size);
+
+  const uintptr_t base = align_up(m_next_device_addr, kDeviceAddrAlignment);
+  m_next_device_addr   = align_up(base + size, kDeviceAddrAlignment);
+  if (m_next_device_addr == base) {
+    m_next_device_addr += kDeviceAddrAlignment;
+  }
+
+  m_allocations.emplace(base, AllocationEntry{size, buf});
+  return reinterpret_cast<void*>(base);
+}
+
+void TPUInternal::deallocate_device_bytes(void* ptr, size_t /*size*/) {
+  if (ptr == nullptr) {
+    return;
+  }
+
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  const uintptr_t base = reinterpret_cast<uintptr_t>(ptr);
+  auto it              = m_allocations.find(base);
+  if (it == m_allocations.end()) {
+    Kokkos::Impl::throw_runtime_exception(
+        "Kokkos::Experimental::TPUSpace::deallocate: unknown device pointer");
+  }
+
+  pjrt_delete_and_destroy_buffer(m_api, it->second.buffer);
+  m_allocations.erase(it);
+}
+
+void TPUInternal::copy_host_to_device(void* dst, const void* src, size_t n) {
+  if (n == 0) {
+    return;
+  }
+  if (dst == nullptr || src == nullptr) {
+    Kokkos::Impl::throw_runtime_exception(
+        "Kokkos::Experimental::TPUSpace: null pointer in copy_host_to_device");
+  }
+
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  const uintptr_t addr = reinterpret_cast<uintptr_t>(dst);
+  auto it = find_allocation_locked(addr, n, "copy_host_to_device");
+  const size_t offset = static_cast<size_t>(addr - it->first);
+  const size_t total  = it->second.size;
+
+  PJRT_Buffer* new_buf = nullptr;
+  if (offset == 0 && n == total) {
+    new_buf = upload_u8_buffer_locked(src, total);
+  } else {
+    std::vector<uint8_t> staging(total);
+    download_u8_buffer_locked(it->second.buffer, staging.data(), total);
+    std::memcpy(staging.data() + offset, src, n);
+    new_buf = upload_u8_buffer_locked(staging.data(), total);
+  }
+
+  pjrt_delete_and_destroy_buffer(m_api, it->second.buffer);
+  it->second.buffer = new_buf;
+}
+
+void TPUInternal::copy_device_to_host(void* dst, const void* src, size_t n) {
+  if (n == 0) {
+    return;
+  }
+  if (dst == nullptr || src == nullptr) {
+    Kokkos::Impl::throw_runtime_exception(
+        "Kokkos::Experimental::TPUSpace: null pointer in copy_device_to_host");
+  }
+
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  const uintptr_t addr = reinterpret_cast<uintptr_t>(src);
+  auto it = find_allocation_locked(addr, n, "copy_device_to_host");
+  const size_t offset = static_cast<size_t>(addr - it->first);
+  const size_t total  = it->second.size;
+
+  if (offset == 0 && n == total) {
+    download_u8_buffer_locked(it->second.buffer, dst, total);
+  } else {
+    std::vector<uint8_t> staging(total);
+    download_u8_buffer_locked(it->second.buffer, staging.data(), total);
+    std::memcpy(dst, staging.data() + offset, n);
+  }
+}
+
+void TPUInternal::copy_device_to_device(void* dst, const void* src, size_t n) {
+  if (n == 0 || dst == src) {
+    return;
+  }
+  if (dst == nullptr || src == nullptr) {
+    Kokkos::Impl::throw_runtime_exception(
+        "Kokkos::Experimental::TPUSpace: null pointer in "
+        "copy_device_to_device");
+  }
+
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  const uintptr_t src_addr = reinterpret_cast<uintptr_t>(src);
+  const uintptr_t dst_addr = reinterpret_cast<uintptr_t>(dst);
+  auto src_it = find_allocation_locked(src_addr, n, "copy_device_to_device(src)");
+  auto dst_it = find_allocation_locked(dst_addr, n, "copy_device_to_device(dst)");
+
+  const size_t src_offset = static_cast<size_t>(src_addr - src_it->first);
+  const size_t src_total  = src_it->second.size;
+  const size_t dst_offset = static_cast<size_t>(dst_addr - dst_it->first);
+  const size_t dst_total  = dst_it->second.size;
+
+  std::vector<uint8_t> src_staging(src_total);
+  download_u8_buffer_locked(src_it->second.buffer, src_staging.data(),
+                            src_total);
+
+  PJRT_Buffer* new_buf = nullptr;
+  if (dst_offset == 0 && n == dst_total) {
+    new_buf = upload_u8_buffer_locked(src_staging.data() + src_offset, dst_total);
+  } else {
+    std::vector<uint8_t> dst_staging(dst_total);
+    if (dst_it == src_it) {
+      dst_staging = src_staging;
+      std::memmove(dst_staging.data() + dst_offset,
+                   src_staging.data() + src_offset, n);
+    } else {
+      download_u8_buffer_locked(dst_it->second.buffer, dst_staging.data(),
+                                dst_total);
+      std::memcpy(dst_staging.data() + dst_offset,
+                  src_staging.data() + src_offset, n);
+    }
+    new_buf = upload_u8_buffer_locked(dst_staging.data(), dst_total);
+  }
+
+  pjrt_delete_and_destroy_buffer(m_api, dst_it->second.buffer);
+  dst_it->second.buffer = new_buf;
+}
+
+void TPUInternal::zero_device_bytes(void* dst, size_t n) {
+  if (n == 0) {
+    return;
+  }
+  if (dst == nullptr) {
+    Kokkos::Impl::throw_runtime_exception(
+        "Kokkos::Experimental::TPUSpace: null pointer in zero_device_bytes");
+  }
+
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  const uintptr_t addr = reinterpret_cast<uintptr_t>(dst);
+  auto it              = find_allocation_locked(addr, n, "zero_device_bytes");
+  const size_t offset  = static_cast<size_t>(addr - it->first);
+  const size_t total   = it->second.size;
+
+  PJRT_Buffer* new_buf = nullptr;
+  if (offset == 0 && n == total) {
+    std::vector<uint8_t> zeros(total, 0);
+    new_buf = upload_u8_buffer_locked(zeros.data(), total);
+  } else {
+    std::vector<uint8_t> staging(total);
+    download_u8_buffer_locked(it->second.buffer, staging.data(), total);
+    std::memset(staging.data() + offset, 0, n);
+    new_buf = upload_u8_buffer_locked(staging.data(), total);
+  }
+
+  pjrt_delete_and_destroy_buffer(m_api, it->second.buffer);
+  it->second.buffer = new_buf;
+}
+
+size_t TPUInternal::live_allocation_count() const {
+  std::lock_guard<std::mutex> lock(m_alloc_mutex);
+  return m_allocations.size();
 }
 
 }  // namespace Kokkos::Experimental::Impl

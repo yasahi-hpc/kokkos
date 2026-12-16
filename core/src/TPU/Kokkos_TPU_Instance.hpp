@@ -6,12 +6,16 @@
 
 #include <impl/Kokkos_HostSharedPtr.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <iosfwd>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
 struct PJRT_Api;
+struct PJRT_Buffer;
 struct PJRT_Client;
 struct PJRT_Device;
 
@@ -51,20 +55,46 @@ class TPUInternal {
   std::string const& device_kind() const noexcept { return m_device_kind; }
   std::string const& library_path() const noexcept { return m_library_path; }
 
+  // PJRT HBM-backed allocation registry (keyed by synthetic 256B-aligned
+  // device address ranges so SharedAllocationHeader and subview pointer
+  // arithmetic work without exposing raw host pointers).
+  void* allocate_device_bytes(size_t size);
+  void deallocate_device_bytes(void* ptr, size_t size);
+  void copy_host_to_device(void* dst, const void* src, size_t n);
+  void copy_device_to_host(void* dst, const void* src, size_t n);
+  void copy_device_to_device(void* dst, const void* src, size_t n);
+  void zero_device_bytes(void* dst, size_t n);
+  size_t live_allocation_count() const;
+
  private:
+  struct AllocationEntry {
+    size_t size         = 0;
+    PJRT_Buffer* buffer = nullptr;
+  };
+
+  PJRT_Buffer* upload_u8_buffer_locked(const void* host_data, size_t size);
+  void download_u8_buffer_locked(PJRT_Buffer* buffer, void* host_dst,
+                                 size_t size);
+  std::map<uintptr_t, AllocationEntry>::iterator find_allocation_locked(
+      uintptr_t addr, size_t n, const char* op_name);
+
   const PJRT_Api* m_api = nullptr;
   PJRT_Client* m_client = nullptr;
   PJRT_Device* m_device = nullptr;
   std::vector<PJRT_Device*> m_addressable_devices;
 
-  int m_device_id        = 0;
-  int m_pjrt_major       = 0;
-  int m_pjrt_minor       = 0;
+  int m_device_id  = 0;
+  int m_pjrt_major = 0;
+  int m_pjrt_minor = 0;
   std::string m_library_path;
   std::string m_platform_name;
   std::string m_platform_version;
   std::string m_device_kind;
   std::string m_device_debug_string;
+
+  mutable std::mutex m_alloc_mutex;
+  uintptr_t m_next_device_addr = 0x100000000000ULL;
+  std::map<uintptr_t, AllocationEntry> m_allocations;
 };
 
 }  // namespace Kokkos::Experimental::Impl

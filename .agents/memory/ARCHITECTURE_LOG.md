@@ -10,6 +10,8 @@
 
 - Reconciled plan vs source code (Task 2): `cmake/kokkos_arch.cmake` (`foreach(_BACKEND ...)`) and `core/src/Kokkos_Macros.hpp` (`KOKKOS_ENABLE_ATOMICS_BYPASS` guard) also required `TPU` entries; updated `.agents/skills/kokkos-tpu-backend-scaffold/SKILL.md` accordingly and kept `tpls/pjrt` as a `SYSTEM PRIVATE` include dir on `kokkoscore`.
 - Reconciled plan vs source code (Task 3): `Kokkos_ENABLE_CORE_UNIT_TESTS` is not a valid CMake variable in Kokkos (`Kokkos_ENABLE_TESTS=ON` enables `core/unit_test`); removed it from `.agents/skills/kokkos-tpu-build/SKILL.md`. Confirmed `PJRT_Client_Create` succeeds on Colab TPU v5e-1 without explicitly setting `TPU_SKIP_MDS_QUERY`, `TPU_WORKER_ID`, or `LIBTPU_PATH`.
+- Reconciled plan vs source code (Task 4): `Kokkos::deep_copy(View, View)` in `core/src/Kokkos_CopyViews.hpp` instantiates `ParallelFor<ViewCopy, RangePolicy<TPU>, TPU>` at compile time even on the contiguous `DeepCopy` fast path, so `core/src/TPU/Kokkos_TPU_ParallelFor_Range.hpp` must be declared alongside `DeepCopy` for `Kokkos::View` deep-copy tests to compile.
+- Memory design: `TPUSpace` uses a mutex-protected allocation registry in `TPUInternal` mapping synthetic 256B-aligned device address ranges (`0x100000000000+`) to `U8[size]` `PJRT_Buffer*` handles in TPU HBM, supporting `HostInaccessibleSharedAllocationRecordCommon<TPUSpace>` (128B `SharedAllocationHeader` offset), subviews, `ZeroMemset<TPU>`, and deterministic `PJRT_Buffer_Delete` + `PJRT_Buffer_Destroy` cleanup before `PJRT_Client_Destroy`.
 
 ## Completed
 - [x] Verified `libtpu.so` discovery (`libtpu.get_library_path()`) and `GetPjrtApi` ABI (`0.116`) on Colab TPU `v5e-1`
@@ -17,7 +19,7 @@
 - [x] Vendored and pinned `tpls/pjrt/xla/pjrt/c/pjrt_c_api.h` (`0.116`, SHA `0bfeeb476952fc0ae13dd38e27a9053cb1baa3ce`) + `tpls/pjrt/LICENSE` + `tpls/pjrt-hash.txt` and passed C++20 `-Wall -Wextra -Werror` `dlopen` smoke test (`.agents/logs/01_pjrt_discovery_smoke.log`)
 - [x] Wired `-DKokkos_ENABLE_TPU=ON` into CMake (`kokkos_enable_devices.cmake`, `KokkosCore_config.h.in`, `kokkos_configure_trilinos.cmake`, `kokkos_arch.cmake`, `core/src/CMakeLists.txt`, subpackage guards) and Kokkos core headers (`Kokkos_Macros.hpp`, `Kokkos_Core_fwd.hpp`, `Kokkos_Profiling_Interface.hpp`, `Kokkos_Core.cpp`, `Kokkos_Fwd_TPU.hpp`, `Kokkos_Declare_TPU.hpp`) and scaffolded `core/src/TPU/` (`TPU`, `TPUSpace`, `TPUInternal`, `Kokkos_TPU_Error.hpp`); verified both `TPU=ON` and `TPU=OFF` builds (`.agents/logs/02_tpu_scaffold_build.log`)
 - [x] Added `TestTPU_Category.hpp` and `Kokkos_CoreUnitTest_TPU_Init` (`core/unit_test/tpu/TestTPU_Init.cpp`) and verified two consecutive runs on TPU `v5e-1` (`TPU v5 lite`, `TPU_0(process=0,(0,0,0,0))`) with clean `/dev/vfio/0` teardown (`.agents/logs/03_tpu_init_test.log`)
+- [x] Implemented PJRT HBM-backed `TPUSpace`, `HostInaccessibleSharedAllocationRecordCommon<TPUSpace>`, `DeepCopy` (`H2D`, `D2H`, `D2D`), `ZeroMemset<TPU>`, and `ParallelFor<RangePolicy, TPU>` compile-time scaffold; verified `Kokkos_CoreUnitTest_TPU_Memory` (`N=0,1,137,65536`, subviews, 100-iter zero-leak loop, double run) on TPU `v5e-1` (`.agents/logs/04_tpu_memory_test.log`)
 
 ## Next Steps
-- [ ] Implement `TPUSpace` allocation/deallocation, `DeepCopy`, and `ZeroMemset` backed by PJRT buffers
-- [ ] Implement PJRT StableHLO execution support (`ParallelFor` / `ParallelReduce`) and verify against `Kokkos::Serial`
+- [ ] Implement PJRT StableHLO compile/execute runtime support on `Kokkos::Experimental::TPU` and verify numerical execution (AXPY & reduction) against `Kokkos::Serial` on TPU `v5e-1`

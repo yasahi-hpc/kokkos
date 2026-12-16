@@ -4,8 +4,10 @@
 #define KOKKOS_IMPL_PUBLIC_INCLUDE
 
 #include <TPU/Kokkos_TPU.hpp>
+#include <TPU/Kokkos_TPU_Instance.hpp>
 #include <TPU/Kokkos_TPU_Space.hpp>
 #include <impl/Kokkos_Error.hpp>
+#include <impl/Kokkos_Profiling_Interface.hpp>
 
 namespace Kokkos::Experimental {
 
@@ -40,12 +42,27 @@ void* TPUSpace::allocate(const char* arg_label, const size_t arg_alloc_size,
 }
 
 void* TPUSpace::impl_allocate(
-    const char* /*arg_label*/, const size_t /*arg_alloc_size*/,
-    const size_t /*arg_reported_size*/,
-    const Kokkos::Tools::SpaceHandle /*arg_handle*/) const {
-  Kokkos::Impl::throw_runtime_exception(
-      "Kokkos::Experimental::TPUSpace::allocate is not implemented yet");
-  return nullptr;
+    const char* arg_label, const size_t arg_alloc_size,
+    const size_t arg_reported_size,
+    const Kokkos::Tools::SpaceHandle arg_handle) const {
+  auto* internal = Impl::TPUInternal::default_instance.get();
+  if (internal == nullptr) {
+    Kokkos::Impl::throw_runtime_exception(
+        "Kokkos::Experimental::TPUSpace::allocate called while TPU backend is "
+        "not initialized");
+  }
+
+  void* ptr = internal->allocate_device_bytes(arg_alloc_size);
+  if (arg_alloc_size > 0 && ptr == nullptr) {
+    Kokkos::Impl::throw_bad_alloc(name(), arg_alloc_size, arg_label);
+  }
+
+  if (Kokkos::Profiling::profileLibraryLoaded()) {
+    Kokkos::Profiling::allocateData(arg_handle, arg_label, ptr,
+                                    arg_reported_size);
+  }
+
+  return ptr;
 }
 
 void TPUSpace::deallocate(void* const arg_alloc_ptr,
@@ -65,12 +82,21 @@ void TPUSpace::deallocate(const char* arg_label, void* const arg_alloc_ptr,
 }
 
 void TPUSpace::impl_deallocate(
-    const char* /*arg_label*/, void* const arg_alloc_ptr,
-    const size_t /*arg_alloc_size*/, const size_t /*arg_reported_size*/,
-    const Kokkos::Tools::SpaceHandle /*arg_handle*/) const {
-  if (arg_alloc_ptr != nullptr) {
-    Kokkos::Impl::throw_runtime_exception(
-        "Kokkos::Experimental::TPUSpace::deallocate is not implemented yet");
+    const char* arg_label, void* const arg_alloc_ptr,
+    const size_t arg_alloc_size, const size_t arg_reported_size,
+    const Kokkos::Tools::SpaceHandle arg_handle) const {
+  if (Kokkos::Profiling::profileLibraryLoaded()) {
+    Kokkos::Profiling::deallocateData(arg_handle, arg_label, arg_alloc_ptr,
+                                      arg_reported_size);
+  }
+
+  if (arg_alloc_ptr == nullptr) {
+    return;
+  }
+
+  auto* internal = Impl::TPUInternal::default_instance.get();
+  if (internal != nullptr) {
+    internal->deallocate_device_bytes(arg_alloc_ptr, arg_alloc_size);
   }
 }
 
