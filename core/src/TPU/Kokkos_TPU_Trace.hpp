@@ -307,6 +307,68 @@ class TPUTraceBuilder {
     return out_ssa;
   }
 
+  struct PrefixScanResult {
+    std::string inclusive_ssa;
+    std::string exclusive_ssa;
+  };
+
+  // Hillis-Steele O(N log N) vectorized prefix scan (ceil(log2(N)) steps)
+  // producing both inclusive and exclusive prefix-scan tensors on-device.
+  PrefixScanResult emit_prefix_scan(std::string const& input_ssa,
+                                    TPUDtype dtype, const char* elem_type,
+                                    TPUReduceOp op) {
+    const std::string init_lit = tpu_reduce_init_literal(dtype, op);
+    const char* op_name        = tpu_reduce_op_name(op);
+    const std::string full_ty  = tensor_type(m_len, elem_type);
+
+    std::string cur = input_ssa;
+    for (int64_t stride = 1; stride < m_len; stride <<= 1) {
+      const std::string pad_ssa = next_ssa();
+      emit_line(pad_ssa + " = stablehlo.constant dense<" + init_lit + "> : " +
+                tensor_type(stride, elem_type));
+
+      const std::string prefix_ssa =
+          emit_slice(cur, m_len, 0, m_len - stride, elem_type);
+
+      const std::string shifted_ssa = next_ssa();
+      emit_line(shifted_ssa + " = stablehlo.concatenate " + pad_ssa + ", " +
+                prefix_ssa + ", dim = 0 : (" + tensor_type(stride, elem_type) +
+                ", " + tensor_type(m_len - stride, elem_type) + ") -> " +
+                full_ty);
+
+      cur = emit_binary(op_name, cur, shifted_ssa, elem_type);
+    }
+
+    const std::string inclusive_ssa = cur;
+    std::string exclusive_ssa;
+    if (m_len == 1) {
+      exclusive_ssa = next_ssa();
+      emit_line(exclusive_ssa + " = stablehlo.constant dense<" + init_lit +
+                "> : " + full_ty);
+    } else {
+      const std::string pad1_ssa = next_ssa();
+      emit_line(pad1_ssa + " = stablehlo.constant dense<" + init_lit + "> : " +
+                tensor_type(1, elem_type));
+      const std::string tail_ssa =
+          emit_slice(inclusive_ssa, m_len, 0, m_len - 1, elem_type);
+      exclusive_ssa = next_ssa();
+      emit_line(exclusive_ssa + " = stablehlo.concatenate " + pad1_ssa + ", " +
+                tail_ssa + ", dim = 0 : (" + tensor_type(1, elem_type) + ", " +
+                tensor_type(m_len - 1, elem_type) + ") -> " + full_ty);
+    }
+    return PrefixScanResult{inclusive_ssa, exclusive_ssa};
+  }
+
+  std::string emit_extract_last_scalar(std::string const& input_ssa,
+                                       const char* elem_type) {
+    const std::string last1 =
+        emit_slice(input_ssa, m_len, m_len - 1, m_len, elem_type);
+    const std::string out = next_ssa();
+    emit_line(out + " = stablehlo.reshape " + last1 + " : (" +
+              tensor_type(1, elem_type) + ") -> " + scalar_type(elem_type));
+    return out;
+  }
+
   bool has_outputs() const noexcept { return !m_outputs.empty(); }
 
   std::string build_mlir(const char* module_name) const {
@@ -451,6 +513,8 @@ TPUExpr<T> operator/(TPUExpr<T> const& a, S s) {
   return a / TPUExpr<T>(a.builder(), a.builder()->add_scalar_broadcast(static_cast<T>(s)));
 }
 
+class TPUTraceScanAccumAny;
+
 template <class T>
 class TPUViewElementProxy {
  public:
@@ -482,6 +546,9 @@ class TPUViewElementProxy {
   TPUViewElementProxy const& operator=(TPUViewElementProxy const& other) const {
     return (*this = other.read_expr());
   }
+
+  inline TPUViewElementProxy const& operator=(
+      TPUTraceScanAccumAny const& acc) const;
 
   TPUViewElementProxy const& operator+=(TPUExpr<T> const& rhs) const {
     return (*this = read_expr() + rhs);
@@ -691,6 +758,508 @@ class TPUTraceAccum {
   bool m_has_value           = false;
   std::string m_ssa;
 };
+
+template <class T>
+class TPUTraceScanAccum {
+ public:
+  using value_type = T;
+
+  TPUTraceScanAccum(TPUTraceBuilder* builder, bool is_final,
+                    std::string initial_ssa = {},
+                    TPUReduceOp default_op  = TPUReduceOp::Add)
+      : m_builder(builder),
+        m_is_final(is_final),
+        m_op(default_op),
+        m_has_value(!initial_ssa.empty()),
+        m_ssa(std::move(initial_ssa)) {}
+
+  TPUTraceBuilder* builder() const noexcept { return m_builder; }
+  bool is_final() const noexcept { return m_is_final; }
+  TPUReduceOp reduce_op() const noexcept { return m_op; }
+  bool has_value() const noexcept { return m_has_value; }
+  std::string const& ssa() const noexcept { return m_ssa; }
+
+  TPUExpr<T> as_expr() const {
+    if (!m_has_value) {
+      Kokkos::Impl::throw_runtime_exception(
+          "Kokkos::Experimental::TPU trace: scan accumulator read before being "
+          "initialized (guard output writes with `if (final_pass)`)");
+    }
+    return TPUExpr<T>(m_builder, m_ssa);
+  }
+
+  operator TPUExpr<T>() const { return as_expr(); }
+
+  TPUTraceScanAccum& operator=(TPUExpr<T> const& expr) {
+    m_ssa       = expr.ssa();
+    m_has_value = true;
+    return *this;
+  }
+  TPUTraceScanAccum& operator=(TPUViewElementProxy<T> const& proxy) {
+    return (*this = proxy.read_expr());
+  }
+  template <class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+  TPUTraceScanAccum& operator=(S scalar) {
+    m_ssa       = m_builder->add_scalar_broadcast(static_cast<T>(scalar));
+    m_has_value = true;
+    return *this;
+  }
+
+  TPUTraceScanAccum& operator+=(TPUExpr<T> const& expr) {
+    m_op = TPUReduceOp::Add;
+    if (!m_has_value) {
+      m_ssa       = expr.ssa();
+      m_has_value = true;
+    } else {
+      m_ssa = m_builder->emit_binary("add", m_ssa, expr.ssa(),
+                                     TPUDtypeTraits<T>::mlir_type);
+    }
+    return *this;
+  }
+  TPUTraceScanAccum& operator+=(TPUViewElementProxy<T> const& proxy) {
+    return (*this += proxy.read_expr());
+  }
+  template <class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+  TPUTraceScanAccum& operator+=(S scalar) {
+    return (*this += TPUExpr<T>(
+                m_builder,
+                m_builder->add_scalar_broadcast(static_cast<T>(scalar))));
+  }
+
+  TPUTraceScanAccum& operator*=(TPUExpr<T> const& expr) {
+    m_op = TPUReduceOp::Multiply;
+    if (!m_has_value) {
+      m_ssa       = expr.ssa();
+      m_has_value = true;
+    } else {
+      m_ssa = m_builder->emit_binary("multiply", m_ssa, expr.ssa(),
+                                     TPUDtypeTraits<T>::mlir_type);
+    }
+    return *this;
+  }
+  TPUTraceScanAccum& operator*=(TPUViewElementProxy<T> const& proxy) {
+    return (*this *= proxy.read_expr());
+  }
+  template <class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+  TPUTraceScanAccum& operator*=(S scalar) {
+    return (*this *= TPUExpr<T>(
+                m_builder,
+                m_builder->add_scalar_broadcast(static_cast<T>(scalar))));
+  }
+
+  TPUExpr<T> operator-() const { return -as_expr(); }
+
+  void set_op(TPUReduceOp op) noexcept { m_op = op; }
+
+ private:
+  TPUTraceBuilder* m_builder = nullptr;
+  bool m_is_final            = false;
+  TPUReduceOp m_op           = TPUReduceOp::Add;
+  bool m_has_value           = false;
+  std::string m_ssa;
+};
+
+// Arithmetic helpers for typed TPUTraceScanAccum<T>.
+template <class T>
+TPUExpr<T> operator+(TPUTraceScanAccum<T>& a, TPUExpr<T> const& b) {
+  if (!a.is_final() && !a.has_value()) {
+    a.set_op(TPUReduceOp::Add);
+    return b;
+  }
+  return a.as_expr() + b;
+}
+template <class T>
+TPUExpr<T> operator+(TPUTraceScanAccum<T> const& a, TPUExpr<T> const& b) {
+  return a.as_expr() + b;
+}
+template <class T>
+TPUExpr<T> operator+(TPUExpr<T> const& a, TPUTraceScanAccum<T>& b) {
+  return b + a;
+}
+template <class T>
+TPUExpr<T> operator+(TPUExpr<T> const& a, TPUTraceScanAccum<T> const& b) {
+  return a + b.as_expr();
+}
+template <class T>
+TPUExpr<T> operator+(TPUTraceScanAccum<T>& a, TPUViewElementProxy<T> const& b) {
+  return a + b.read_expr();
+}
+template <class T>
+TPUExpr<T> operator+(TPUViewElementProxy<T> const& a, TPUTraceScanAccum<T>& b) {
+  return a.read_expr() + b;
+}
+template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+TPUExpr<T> operator+(TPUTraceScanAccum<T> const& a, S s) {
+  return a.as_expr() + s;
+}
+template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+TPUExpr<T> operator+(S s, TPUTraceScanAccum<T> const& b) {
+  return s + b.as_expr();
+}
+
+template <class T>
+TPUExpr<T> operator-(TPUTraceScanAccum<T> const& a, TPUExpr<T> const& b) {
+  return a.as_expr() - b;
+}
+template <class T>
+TPUExpr<T> operator-(TPUExpr<T> const& a, TPUTraceScanAccum<T> const& b) {
+  return a - b.as_expr();
+}
+template <class T>
+TPUExpr<T> operator-(TPUTraceScanAccum<T> const& a,
+                     TPUViewElementProxy<T> const& b) {
+  return a.as_expr() - b.read_expr();
+}
+template <class T>
+TPUExpr<T> operator-(TPUViewElementProxy<T> const& a,
+                     TPUTraceScanAccum<T> const& b) {
+  return a.read_expr() - b.as_expr();
+}
+template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+TPUExpr<T> operator-(TPUTraceScanAccum<T> const& a, S s) {
+  return a.as_expr() - s;
+}
+template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+TPUExpr<T> operator-(S s, TPUTraceScanAccum<T> const& b) {
+  return s - b.as_expr();
+}
+
+template <class T>
+TPUExpr<T> operator*(TPUTraceScanAccum<T>& a, TPUExpr<T> const& b) {
+  if (!a.is_final() && !a.has_value()) {
+    a.set_op(TPUReduceOp::Multiply);
+    return b;
+  }
+  return a.as_expr() * b;
+}
+template <class T>
+TPUExpr<T> operator*(TPUTraceScanAccum<T> const& a, TPUExpr<T> const& b) {
+  return a.as_expr() * b;
+}
+template <class T>
+TPUExpr<T> operator*(TPUExpr<T> const& a, TPUTraceScanAccum<T>& b) {
+  return b * a;
+}
+template <class T>
+TPUExpr<T> operator*(TPUExpr<T> const& a, TPUTraceScanAccum<T> const& b) {
+  return a * b.as_expr();
+}
+template <class T>
+TPUExpr<T> operator*(TPUTraceScanAccum<T>& a, TPUViewElementProxy<T> const& b) {
+  return a * b.read_expr();
+}
+template <class T>
+TPUExpr<T> operator*(TPUViewElementProxy<T> const& a, TPUTraceScanAccum<T>& b) {
+  return a.read_expr() * b;
+}
+template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+TPUExpr<T> operator*(TPUTraceScanAccum<T> const& a, S s) {
+  return a.as_expr() * s;
+}
+template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+TPUExpr<T> operator*(S s, TPUTraceScanAccum<T> const& b) {
+  return s * b.as_expr();
+}
+
+template <class T>
+TPUExpr<T> operator/(TPUTraceScanAccum<T> const& a, TPUExpr<T> const& b) {
+  return a.as_expr() / b;
+}
+template <class T>
+TPUExpr<T> operator/(TPUExpr<T> const& a, TPUTraceScanAccum<T> const& b) {
+  return a / b.as_expr();
+}
+template <class T>
+TPUExpr<T> operator/(TPUTraceScanAccum<T> const& a,
+                     TPUViewElementProxy<T> const& b) {
+  return a.as_expr() / b.read_expr();
+}
+template <class T>
+TPUExpr<T> operator/(TPUViewElementProxy<T> const& a,
+                     TPUTraceScanAccum<T> const& b) {
+  return a.read_expr() / b.as_expr();
+}
+template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+TPUExpr<T> operator/(TPUTraceScanAccum<T> const& a, S s) {
+  return a.as_expr() / s;
+}
+template <class T, class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+TPUExpr<T> operator/(S s, TPUTraceScanAccum<T> const& b) {
+  return s / b.as_expr();
+}
+
+// Type-erased scan accumulator for 2-argument Kokkos::parallel_scan with
+// generic lambdas (`[=](auto i, auto& update, bool final_pass)`) where no
+// ReturnType or Functor::value_type is declared.
+class TPUTraceScanAccumAny {
+ public:
+  TPUTraceScanAccumAny(TPUTraceBuilder* builder, bool is_final,
+                       TPUDtype dtype = TPUDtype::F32,
+                       const char* mlir_type = nullptr,
+                       std::string initial_ssa = {},
+                       TPUReduceOp default_op  = TPUReduceOp::Add)
+      : m_builder(builder),
+        m_is_final(is_final),
+        m_has_dtype(mlir_type != nullptr),
+        m_dtype(dtype),
+        m_mlir_type(mlir_type),
+        m_op(default_op),
+        m_has_value(!initial_ssa.empty()),
+        m_ssa(std::move(initial_ssa)) {}
+
+  TPUTraceBuilder* builder() const noexcept { return m_builder; }
+  bool is_final() const noexcept { return m_is_final; }
+  bool has_dtype() const noexcept { return m_has_dtype; }
+  TPUDtype dtype() const noexcept { return m_dtype; }
+  const char* mlir_type() const noexcept { return m_mlir_type; }
+  TPUReduceOp reduce_op() const noexcept { return m_op; }
+  bool has_value() const noexcept { return m_has_value; }
+  std::string const& ssa() const noexcept { return m_ssa; }
+
+  void set_op(TPUReduceOp op) noexcept { m_op = op; }
+
+  template <class T>
+  TPUExpr<T> as_expr() const {
+    if (!m_has_value || !m_has_dtype) {
+      Kokkos::Impl::throw_runtime_exception(
+          "Kokkos::Experimental::TPU trace: scan accumulator read before being "
+          "initialized (guard output writes with `if (final_pass)`)");
+    }
+    if (m_dtype != TPUDtypeTraits<T>::dtype) {
+      Kokkos::Impl::throw_runtime_exception(
+          "Kokkos::Experimental::TPU trace: scan accumulator dtype mismatch");
+    }
+    return TPUExpr<T>(m_builder, m_ssa);
+  }
+
+  template <class T>
+  TPUTraceScanAccumAny& operator=(TPUExpr<T> const& expr) {
+    ensure_dtype<T>();
+    m_ssa       = expr.ssa();
+    m_has_value = true;
+    return *this;
+  }
+  template <class T>
+  TPUTraceScanAccumAny& operator=(TPUViewElementProxy<T> const& proxy) {
+    return (*this = proxy.read_expr());
+  }
+
+  template <class T>
+  TPUTraceScanAccumAny& operator+=(TPUExpr<T> const& expr) {
+    ensure_dtype<T>();
+    m_op = TPUReduceOp::Add;
+    if (!m_has_value) {
+      m_ssa       = expr.ssa();
+      m_has_value = true;
+    } else {
+      m_ssa = m_builder->emit_binary("add", m_ssa, expr.ssa(), m_mlir_type);
+    }
+    return *this;
+  }
+  template <class T>
+  TPUTraceScanAccumAny& operator+=(TPUViewElementProxy<T> const& proxy) {
+    return (*this += proxy.read_expr());
+  }
+  template <class S, std::enable_if_t<std::is_arithmetic_v<S>, int> = 0>
+  TPUTraceScanAccumAny& operator+=(S scalar) {
+    using T = std::conditional_t<
+        std::is_same_v<S, float> || std::is_same_v<S, double> ||
+            std::is_same_v<S, int32_t> || std::is_same_v<S, int64_t>,
+        S, std::conditional_t<std::is_floating_point_v<S>, double, int64_t>>;
+    if (!m_has_dtype) {
+      return (*this += TPUExpr<T>(
+                  m_builder,
+                  m_builder->add_scalar_broadcast(static_cast<T>(scalar))));
+    }
+    switch (m_dtype) {
+      case TPUDtype::F32:
+        return (*this += TPUExpr<float>(
+                    m_builder,
+                    m_builder->add_scalar_broadcast(static_cast<float>(scalar))));
+      case TPUDtype::F64:
+        return (*this += TPUExpr<double>(
+                    m_builder, m_builder->add_scalar_broadcast(
+                                   static_cast<double>(scalar))));
+      case TPUDtype::S32:
+        return (*this += TPUExpr<int32_t>(
+                    m_builder, m_builder->add_scalar_broadcast(
+                                   static_cast<int32_t>(scalar))));
+      case TPUDtype::S64:
+        return (*this += TPUExpr<int64_t>(
+                    m_builder, m_builder->add_scalar_broadcast(
+                                   static_cast<int64_t>(scalar))));
+      default: break;
+    }
+    Kokkos::Impl::throw_runtime_exception(
+        "Kokkos::Experimental::TPU trace: unsupported scan scalar dtype");
+    return *this;
+  }
+
+  template <class T>
+  TPUTraceScanAccumAny& operator*=(TPUExpr<T> const& expr) {
+    ensure_dtype<T>();
+    m_op = TPUReduceOp::Multiply;
+    if (!m_has_value) {
+      m_ssa       = expr.ssa();
+      m_has_value = true;
+    } else {
+      m_ssa =
+          m_builder->emit_binary("multiply", m_ssa, expr.ssa(), m_mlir_type);
+    }
+    return *this;
+  }
+  template <class T>
+  TPUTraceScanAccumAny& operator*=(TPUViewElementProxy<T> const& proxy) {
+    return (*this *= proxy.read_expr());
+  }
+
+ private:
+  template <class T>
+  void ensure_dtype() {
+    if (!m_has_dtype) {
+      m_dtype     = TPUDtypeTraits<T>::dtype;
+      m_mlir_type = TPUDtypeTraits<T>::mlir_type;
+      m_has_dtype = true;
+    } else if (m_dtype != TPUDtypeTraits<T>::dtype) {
+      Kokkos::Impl::throw_runtime_exception(
+          "Kokkos::Experimental::TPU trace: mixed dtypes in scan accumulator");
+    }
+  }
+
+  TPUTraceBuilder* m_builder = nullptr;
+  bool m_is_final            = false;
+  bool m_has_dtype           = false;
+  TPUDtype m_dtype           = TPUDtype::F32;
+  const char* m_mlir_type    = nullptr;
+  TPUReduceOp m_op           = TPUReduceOp::Add;
+  bool m_has_value           = false;
+  std::string m_ssa;
+};
+
+template <class T>
+inline TPUViewElementProxy<T> const& TPUViewElementProxy<T>::operator=(
+    TPUTraceScanAccumAny const& acc) const {
+  return (*this = acc.as_expr<T>());
+}
+
+// Arithmetic helpers for TPUTraceScanAccumAny.
+template <class T>
+TPUExpr<T> operator+(TPUTraceScanAccumAny& a, TPUExpr<T> const& b) {
+  if (!a.is_final() && !a.has_value()) {
+    a.set_op(TPUReduceOp::Add);
+    return b;
+  }
+  return a.as_expr<T>() + b;
+}
+template <class T>
+TPUExpr<T> operator+(TPUTraceScanAccumAny const& a, TPUExpr<T> const& b) {
+  return a.as_expr<T>() + b;
+}
+template <class T>
+TPUExpr<T> operator+(TPUExpr<T> const& a, TPUTraceScanAccumAny& b) {
+  return b + a;
+}
+template <class T>
+TPUExpr<T> operator+(TPUExpr<T> const& a, TPUTraceScanAccumAny const& b) {
+  return a + b.as_expr<T>();
+}
+template <class T>
+TPUExpr<T> operator+(TPUTraceScanAccumAny& a, TPUViewElementProxy<T> const& b) {
+  return a + b.read_expr();
+}
+template <class T>
+TPUExpr<T> operator+(TPUViewElementProxy<T> const& a, TPUTraceScanAccumAny& b) {
+  return a.read_expr() + b;
+}
+template <class T, std::enable_if_t<std::is_same_v<T, float> ||
+                                        std::is_same_v<T, double> ||
+                                        std::is_same_v<T, int32_t> ||
+                                        std::is_same_v<T, int64_t>,
+                                    int> = 0>
+TPUExpr<T> operator+(TPUTraceScanAccumAny const& a, T s) {
+  return a.as_expr<T>() + s;
+}
+template <class T, std::enable_if_t<std::is_same_v<T, float> ||
+                                        std::is_same_v<T, double> ||
+                                        std::is_same_v<T, int32_t> ||
+                                        std::is_same_v<T, int64_t>,
+                                    int> = 0>
+TPUExpr<T> operator+(T s, TPUTraceScanAccumAny const& b) {
+  return s + b.as_expr<T>();
+}
+
+template <class T>
+TPUExpr<T> operator-(TPUTraceScanAccumAny const& a, TPUExpr<T> const& b) {
+  return a.as_expr<T>() - b;
+}
+template <class T>
+TPUExpr<T> operator-(TPUExpr<T> const& a, TPUTraceScanAccumAny const& b) {
+  return a - b.as_expr<T>();
+}
+template <class T>
+TPUExpr<T> operator-(TPUTraceScanAccumAny const& a,
+                     TPUViewElementProxy<T> const& b) {
+  return a.as_expr<T>() - b.read_expr();
+}
+template <class T>
+TPUExpr<T> operator-(TPUViewElementProxy<T> const& a,
+                     TPUTraceScanAccumAny const& b) {
+  return a.read_expr() - b.as_expr<T>();
+}
+
+template <class T>
+TPUExpr<T> operator*(TPUTraceScanAccumAny& a, TPUExpr<T> const& b) {
+  if (!a.is_final() && !a.has_value()) {
+    a.set_op(TPUReduceOp::Multiply);
+    return b;
+  }
+  return a.as_expr<T>() * b;
+}
+template <class T>
+TPUExpr<T> operator*(TPUTraceScanAccumAny const& a, TPUExpr<T> const& b) {
+  return a.as_expr<T>() * b;
+}
+template <class T>
+TPUExpr<T> operator*(TPUExpr<T> const& a, TPUTraceScanAccumAny& b) {
+  return b * a;
+}
+template <class T>
+TPUExpr<T> operator*(TPUExpr<T> const& a, TPUTraceScanAccumAny const& b) {
+  return a * b.as_expr<T>();
+}
+template <class T>
+TPUExpr<T> operator*(TPUTraceScanAccumAny& a, TPUViewElementProxy<T> const& b) {
+  return a * b.read_expr();
+}
+template <class T>
+TPUExpr<T> operator*(TPUViewElementProxy<T> const& a, TPUTraceScanAccumAny& b) {
+  return a.read_expr() * b;
+}
+template <class T, std::enable_if_t<std::is_same_v<T, float> ||
+                                        std::is_same_v<T, double> ||
+                                        std::is_same_v<T, int32_t> ||
+                                        std::is_same_v<T, int64_t>,
+                                    int> = 0>
+TPUExpr<T> operator*(TPUTraceScanAccumAny const& a, T s) {
+  return a.as_expr<T>() * s;
+}
+template <class T, std::enable_if_t<std::is_same_v<T, float> ||
+                                        std::is_same_v<T, double> ||
+                                        std::is_same_v<T, int32_t> ||
+                                        std::is_same_v<T, int64_t>,
+                                    int> = 0>
+TPUExpr<T> operator*(T s, TPUTraceScanAccumAny const& b) {
+  return s * b.as_expr<T>();
+}
+
+template <class T>
+TPUExpr<T> operator/(TPUTraceScanAccumAny const& a, TPUExpr<T> const& b) {
+  return a.as_expr<T>() / b;
+}
+template <class T>
+TPUExpr<T> operator/(TPUExpr<T> const& a, TPUTraceScanAccumAny const& b) {
+  return a / b.as_expr<T>();
+}
 
 }  // namespace Impl
 

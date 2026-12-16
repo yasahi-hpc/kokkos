@@ -41,11 +41,12 @@
 - `Kokkos_TPU_Space.hpp` / `Kokkos_TPU_Space.cpp` & `Kokkos_TPU_SharedAllocationRecord.cpp`: `Kokkos::Experimental::TPUSpace` (`HostInaccessibleSharedAllocationRecordCommon<TPUSpace>`, `MemorySpaceAccess` traits, Kokkos Tools allocation profiling hooks).
 - `Kokkos_TPU_DeepCopy.hpp` / `Kokkos_TPU_DeepCopy.cpp`: All 6 `Kokkos::Impl::DeepCopy` specializations (`H2D`, `D2H`, `D2D` for `TPU` and generic `ExecutionSpace`).
 - `Kokkos_TPU_ZeroMemset.hpp`: `Kokkos::Impl::ZeroMemset<Experimental::TPU>` (enables default zero-initialized `Kokkos::View<T*, TPUSpace>`).
-- `Kokkos_TPU_Trace.hpp`: Pure-C++20 StableHLO tracing engine (`TPUTraceBuilder`, `TPUViewRef`/`tpu_view`, `TPUTraceIndex`, `TPUExpr`, `TPUTraceAccum`, `tpu_cast`, `tpu_abs`/`sqrt`/`exp`/`log`/`max`/`min`) emitting cached StableHLO MLIR with scalar inputs as `%argK` and on-device `slice`+`concatenate` boundary preservation for sub-ranges.
+- `Kokkos_TPU_Trace.hpp`: Pure-C++20 StableHLO tracing engine (`TPUTraceBuilder`, `TPUViewRef`/`tpu_view`, `TPUTraceIndex`, `TPUExpr`, `TPUTraceAccum`, `TPUTraceScanAccum`/`TPUTraceScanAccumAny`, `tpu_cast`, `tpu_abs`/`sqrt`/`exp`/`log`/`max`/`min`) emitting cached StableHLO MLIR with scalar inputs as `%argK`, on-device `slice`+`concatenate` boundary preservation for sub-ranges, and Hillis-Steele `O(N log N)` prefix-scan lowering (`emit_prefix_scan`, `emit_extract_last_scalar`).
 - `Kokkos_TPU_ParallelFor_Range.hpp`: `Kokkos::Impl::ParallelFor<Functor, RangePolicy<...>, TPU>` lowering traceable Kokkos functors (including `WorkTag` and sub-ranges) to StableHLO via `tpu_execute_stablehlo`, plus native `Kokkos::Impl::ViewFill` dispatch (`Kokkos::deep_copy(view, scalar)`) via cached StableHLO `broadcast_in_dim` (`float`/`double`/`int32_t`/`int64_t`) and host-staged `DeepCopy` fallback for other POD types.
 - `Kokkos_TPU_MDRangePolicy.hpp`: `Kokkos::default_outer_direction<TPU>`, `Kokkos::default_inner_direction<TPU>`, and `Kokkos::Impl::ParallelFor<Functor, MDRangePolicy<...>, TPU>` supporting `ViewFill` for rank 2..8 contiguous Views.
 - `Kokkos_TPU_Team.hpp`: `Kokkos::Experimental::Impl::TPUTeamMember` (satisfying the full `Kokkos::TeamHandle` concept) and `Kokkos::Impl::TeamPolicyInternal<Experimental::TPU, Properties...>` (semiregular, occupancy/hint-preserving, with explicit runtime-exception guards on `ParallelFor`/`ParallelReduce` over `TeamPolicy`).
 - `Kokkos_TPU_ParallelReduce_Range.hpp`: `Kokkos::Impl::ParallelReduce<CombinedFunctorReducerType, RangePolicy<...>, TPU>` supporting `Sum`/`Prod`/`Max`/`Min`, `WorkTag`, sub-ranges, empty-range identity initialization, host scalars, and async rank-0 `TPUSpace` View outputs.
+- `Kokkos_TPU_ParallelScan_Range.hpp`: `Kokkos::Impl::ParallelScan` and `Kokkos::Impl::ParallelScanWithTotal` for `RangePolicy<..., TPU>`, tracing Kokkos's 2-pass (`final_pass=false`/`true`) inclusive, exclusive, and in-place scan idioms to Hillis-Steele StableHLO prefix scans (`float`/`double`/`int32_t`/`int64_t`, `WorkTag`, sub-ranges, host scalars, and async rank-0 `TPUSpace` View totals).
 - `Kokkos_TPU_StableHLO.hpp` / `Kokkos_TPU_StableHLO.cpp`: `TPUDtype`, `TPUTensorArg`, and `Kokkos::Experimental::tpu_execute_stablehlo(...)` compiling/caching and executing StableHLO MLIR modules asynchronously when all outputs are on-device (borrowing resident typed inputs, attaching output `PJRT_Buffer*` directly, and deferring temporary/retired buffer cleanup to the enqueued `PJRT_Event*`), and draining automatically when host outputs are requested.
 
 ### 1.4 Unit Tests, Skills, and Logs
@@ -57,6 +58,7 @@
   - `Kokkos_CoreUnitTest_TPU_PartitionSpace` (`core/unit_test/tpu/TestTPU_PartitionSpace.cpp`)
   - `Kokkos_CoreUnitTest_TPU_ParallelFor` (`core/unit_test/tpu/TestTPU_ParallelFor.cpp`)
   - `Kokkos_CoreUnitTest_TPU_ParallelReduce` (`core/unit_test/tpu/TestTPU_ParallelReduce.cpp`)
+  - `Kokkos_CoreUnitTest_TPU_ParallelScan` (`core/unit_test/tpu/TestTPU_ParallelScan.cpp`)
   - `Kokkos_CoreUnitTest_TPU_Core` (13 whitelisted upstream Kokkos core suites: `CommonPolicyConstructors`, `Concepts`, `DeepCopy_SameArgument`, `FunctorAnalysis`, `HostSharedPtr`, `MDSpanConversion`, `ReducerCTADs`, `SharedAlloc`, `Timer`, `ViewBadAlloc`, `ViewCtorDimMatch`, `ViewCtorProp`, `ViewHooks`)
 - Updated all 5 skills under `.agents/skills/` and memory log `.agents/memory/ARCHITECTURE_LOG.md` (mirrored to Google Drive).
 
@@ -79,6 +81,7 @@
 | 11. Upstream Core Tests (5a) | `Kokkos_CoreUnitTest_TPU_Core` (7 upstream suites: `DeepCopy_SameArgument`, `HostSharedPtr`, `ReducerCTADs`, `Timer`, `ViewBadAlloc`, `ViewCtorDimMatch`, `ViewCtorProp`) + `TPURuntime::allocate_device_bytes` `BadAlloc` fix + `Kokkos_TPU_MDRangePolicy.hpp` | 8/8 suites (40 active GTests Passed, 4 debug-only skips); repeat teardown Passed | `.agents/logs/11_tpu_upstream_core_test.log` |
 | 12. Native `ViewFill` (5b) | `Kokkos_CoreUnitTest_TPU_Memory` (+2 tests: `view_fill_scalar_types_and_ranks` for 0D–3D, `float`/`double`/`int32_t`/`int64_t` StableHLO + `uint16_t` POD fallback + contiguous subview; `view_fill_chained_with_parallel_for_and_reduce`) + full 8-suite run & repeat teardown | 8/8 suites (42 active GTests Passed, 4 debug-only skips); 0 D2H on async fill->for->reduce chain, cached executable hit across scalars, 0 leaks | `.agents/logs/12_tpu_view_fill_test.log` |
 | 13. `TeamPolicy` Contract & Core Expansion (Step 6) | `Kokkos_TPU_Team.hpp` (`TPUTeamMember` + `TeamPolicyInternal<TPU>`) + 6 new upstream suites in `Kokkos_CoreUnitTest_TPU_Core` (`CommonPolicyConstructors`, `Concepts`, `FunctorAnalysis`, `MDSpanConversion`, `SharedAlloc`, `ViewHooks`) + full 8-suite run & repeat teardown | 8/8 suites (48 active GTests Passed, 4 debug-only skips); 1,200-alloc `SharedAlloc` & full `TeamHandle` concept checks Passed; clean `/dev/vfio/0` teardown | `.agents/logs/13_tpu_team_policy_and_upstream_core_test.log` |
+| 14. `ParallelScan` (Step 7) | `Kokkos_CoreUnitTest_TPU_ParallelScan` (4 tests: inclusive/exclusive `N=0,1,137,65536` `f32`/`i32` vs `Serial`, in-place `i64` + dual exclusive/inclusive `f64`, sub-range `WorkTag` struct functor, 4-stage async `ViewFill->for->scan->reduce` zero-D2H chain) + full 9-suite run & repeat teardown | 9/9 suites (52 active GTests Passed, 4 debug-only skips); 0 D2H on 4-stage async chain, cached executable hit, 0 leaks | `.agents/logs/14_tpu_parallel_scan_test.log` |
 
 ### Planned Next Steps (Roadmap)
 1. **Completed (`10938fd8a`):** On-device typed `PJRT_Buffer*` residency eliminating host round-trips across chained, repeated, and in-place StableHLO executions.
@@ -87,7 +90,7 @@
 4. **Completed (`f0096a5e2`, `9c5742c7f`):** Pure-C++20 StableHLO tracing engine (`Kokkos_TPU_Trace.hpp`), `ParallelFor<RangePolicy, TPU>`, and `ParallelReduce<RangePolicy, TPU>` (`Sum`/`Prod`/`Max`/`Min`, `WorkTag`, sub-ranges, async device-View reductions).
 5. **Completed (`1b397c4dd`, `b7c1adf06`):** Enabled whitelisted upstream `CoreUnitTest_TPU_Core`, added `Kokkos_TPU_MDRangePolicy.hpp`, fixed `TPUSpace` `BadAlloc` error handling, and implemented native TPU `ViewFill` for `Kokkos::deep_copy(view, scalar)`.
 6. **Completed (`81510238a`):** Implemented `Kokkos_TPU_Team.hpp` (`TPUTeamMember` + `TeamPolicyInternal<TPU>`) and expanded `CoreUnitTest_TPU_Core` to 13 upstream suites (`CommonPolicyConstructors`, `Concepts`, `FunctorAnalysis`, `MDSpanConversion`, `SharedAlloc`, `ViewHooks`).
-7. **Step 7:** Native `ParallelScan<RangePolicy, TPU>` (inclusive/exclusive prefix sums via StableHLO + `CoreUnitTest_TPU_ParallelScan`).
+7. **Completed (Step 7):** Implemented native `ParallelScan` and `ParallelScanWithTotal` (`Kokkos_TPU_ParallelScan_Range.hpp`, Hillis-Steele StableHLO prefix scan, 2-arg generic lambda + 3-arg host/async-device-View totals, `CoreUnitTest_TPU_ParallelScan`).
 8. **Step 8:** ND `MDRangePolicy` tracing and non-contiguous `ViewCopy` / `ViewFill` (`LayoutLeft` <-> `LayoutRight` transpose & strided subviews).
 9. **Step 9:** Richer tracing dtypes & ops (`bfloat16`, unsigned ints, `compare`/`select`, trig/math ops, `MinMax`/`MinLoc`/`MaxLoc` reducers, `dot_general`).
 10. **Step 10:** Kokkos Tools profiling hooks, bounded executable cache eviction, multi-device / SPMD readiness, and full `-DKokkos_ENABLE_TPU=OFF` Serial regression sweep.
@@ -166,6 +169,7 @@ cmake --build /content/kokkos/build --target \
   Kokkos_CoreUnitTest_TPU_PartitionSpace \
   Kokkos_CoreUnitTest_TPU_ParallelFor \
   Kokkos_CoreUnitTest_TPU_ParallelReduce \
+  Kokkos_CoreUnitTest_TPU_ParallelScan \
   Kokkos_CoreUnitTest_TPU_Core \
   -j"$(nproc)"
 ```

@@ -838,6 +838,7 @@ if(Kokkos_ENABLE_TPU)
   kokkos_add_executable_and_test(CoreUnitTest_TPU_PartitionSpace SOURCES UnitTestMainInit.cpp tpu/TestTPU_PartitionSpace.cpp)
   kokkos_add_executable_and_test(CoreUnitTest_TPU_ParallelFor SOURCES UnitTestMainInit.cpp tpu/TestTPU_ParallelFor.cpp)
   kokkos_add_executable_and_test(CoreUnitTest_TPU_ParallelReduce SOURCES UnitTestMainInit.cpp tpu/TestTPU_ParallelReduce.cpp)
+  kokkos_add_executable_and_test(CoreUnitTest_TPU_ParallelScan SOURCES UnitTestMainInit.cpp tpu/TestTPU_ParallelScan.cpp)
 
   # Whitelisted upstream Kokkos core unit tests validated on TPU
   # Notes on excluded tests:
