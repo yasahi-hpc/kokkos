@@ -1,0 +1,89 @@
+=== Task 3: CoreUnitTest_TPU_Init on Colab TPU v5e-1 ===
+Date: 2026-12-16T13:29:47Z
+--- Check /dev/vfio/0 ---
+TPU free
+
+--- Run 1 (direct, auto-discovery without LIBTPU_PATH) ---
+[==========] Running 2 tests from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 2 tests from tpu
+[ RUN      ] tpu.compile_time_traits
+[       OK ] tpu.compile_time_traits (0 ms)
+[ RUN      ] tpu.initialize_query_fence_finalize
+Device Execution Space:
+  KOKKOS_ENABLE_TPU: yes
+
+TPU Runtime Configuration:
+  macro  KOKKOS_ENABLE_TPU        : defined
+  PJRT library                    : /usr/local/lib/python3.13/dist-packages/libtpu/libtpu.so
+  PJRT C API version              : 0.116 (header 0.116)
+  PJRT platform                   : tpu
+  TPU device kind                 : TPU v5 lite
+  Addressable TPU devices         : 1 (selected=0)
+  PJRT platform version           : TFRT TPU v5 lite
+Built on Oct 7 2026 00:47:01 (1791359221) cl/994787025
+  Device debug string             : TPU_0(process=0,(0,0,0,0))
+[       OK ] tpu.initialize_query_fence_finalize (2478 ms)
+[----------] 2 tests from tpu (2478 ms total)
+
+[----------] Global test environment tear-down
+[==========] 2 tests from 1 test suite ran. (2478 ms total)
+[  PASSED  ] 2 tests.
+
+--- Run 2 (ctest -j1, verifies clean teardown of /dev/vfio/0) ---
+Internal ctest changing into directory: /content/kokkos/build
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/content/kokkos/build/DartConfiguration.tcl
+Parse Config file:/content/kokkos/build/DartConfiguration.tcl
+Test project /content/kokkos/build
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 6
+    Start 6: Kokkos_CoreUnitTest_TPU_Init
+
+6: Test command: /content/kokkos/build/core/unit_test/Kokkos_CoreUnitTest_TPU_Init
+6: Working Directory: /content/kokkos/build/core/unit_test
+6: Environment variable modifications: 
+6:  KOKKOS_TOOLS_LIBS=cmake_list_append:/content/kokkos/build/core/unit_test/libkokkoshwmtracker-tool.so
+6: Test timeout computed to be: 1500
+6: [==========] Running 2 tests from 1 test suite.
+6: [----------] Global test environment set-up.
+6: [----------] 2 tests from tpu
+6: [ RUN      ] tpu.compile_time_traits
+6: [       OK ] tpu.compile_time_traits (0 ms)
+6: [ RUN      ] tpu.initialize_query_fence_finalize
+6: Device Execution Space:
+6:   KOKKOS_ENABLE_TPU: yes
+6: 
+6: TPU Runtime Configuration:
+6:   macro  KOKKOS_ENABLE_TPU        : defined
+6:   PJRT library                    : /usr/local/lib/python3.13/dist-packages/libtpu/libtpu.so
+6:   PJRT C API version              : 0.116 (header 0.116)
+6:   PJRT platform                   : tpu
+6:   TPU device kind                 : TPU v5 lite
+6:   Addressable TPU devices         : 1 (selected=0)
+6:   PJRT platform version           : TFRT TPU v5 lite
+6: Built on Oct 7 2026 00:47:01 (1791359221) cl/994787025
+6:   Device debug string             : TPU_0(process=0,(0,0,0,0))
+6: [       OK ] tpu.initialize_query_fence_finalize (2841 ms)
+6: [----------] 2 tests from tpu (2841 ms total)
+6: 
+6: [----------] Global test environment tear-down
+6: [==========] 2 tests from 1 test suite ran. (2841 ms total)
+6: [  PASSED  ] 2 tests.
+1/1 Test #6: Kokkos_CoreUnitTest_TPU_Init .....   Passed    2.85 sec
+
+The following tests passed:
+	Kokkos_CoreUnitTest_TPU_Init
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+Kokkos    =   2.85 sec*proc (1 test)
+
+Total Test time (real) =   2.85 sec

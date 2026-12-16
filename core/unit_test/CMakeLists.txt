@@ -25,6 +25,9 @@ set(KOKKOS_OPENACC_FEATURE_LEVEL 17)
 set(KOKKOS_NEXTSILICON_FEATURE_LEVEL 5)
 set(KOKKOS_NEXTSILICON_NAME Experimental::NextSilicon)
 
+set(KOKKOS_TPU_FEATURE_LEVEL 1)
+set(KOKKOS_TPU_NAME Experimental::TPU)
+
 set(KOKKOS_OPENACC_NAME Experimental::OpenACC)
 
 #
@@ -825,6 +828,10 @@ if(Kokkos_ENABLE_NEXTSILICON)
   kokkos_add_executable_and_test(
     CoreUnitTest_NextSiliconInitializationCallbacks SOURCES nextsilicon/TestNextSilicon_InitializationCallbacks.cpp
   )
+endif()
+
+if(Kokkos_ENABLE_TPU)
+  kokkos_add_executable_and_test(CoreUnitTest_TPU_Init SOURCES UnitTestMain.cpp tpu/TestTPU_Init.cpp)
 endif()
 
 set(DEFAULT_DEVICE_SOURCES

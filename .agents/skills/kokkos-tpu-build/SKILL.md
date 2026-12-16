@@ -54,8 +54,7 @@ cmake -S /content/kokkos -B /content/kokkos/build -G Ninja \
   -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
   -DKokkos_ENABLE_SERIAL=ON \
   -DKokkos_ENABLE_TPU=ON \
-  -DKokkos_ENABLE_TESTS=ON \
-  -DKokkos_ENABLE_CORE_UNIT_TESTS=ON
+  -DKokkos_ENABLE_TESTS=ON
 ```
 
 ### 2. Build Targeted Artifacts Incrementally
